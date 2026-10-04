@@ -15,8 +15,9 @@ variables:
   GO_IMAGE: golang:1.26.8-bookworm
   DOCKER_IMAGE: docker:29.1.4-cli
   DIND_IMAGE: docker:29.1.4-dind
-  # GitLab only caches paths under the project directory.
-  GOPATH: $CI_PROJECT_DIR/.go
+  # GitLab only caches paths under the project directory, but controller-gen (paths=./...) would
+  # walk into a module cache there. .go-cache moves the cached GOPATH out of the checkout and back.
+  GOPATH: /tmp/gopath
   GOCACHE: $CI_PROJECT_DIR/.cache/go-build
   GOFLAGS: -buildvcs=false
   # Immutable tags only: a push to main is found by its sha.
@@ -35,6 +36,10 @@ default:
   interruptible: true
 
 .go-cache:
+  before_script:
+    - if [ -d .go ]; then mv .go "$GOPATH"; else mkdir -p "$GOPATH"; fi
+  after_script:
+    - if [ -d "$GOPATH" ]; then rm -rf .go && mv "$GOPATH" .go; fi
   cache:
     key:
       prefix: go
@@ -100,6 +105,7 @@ e2e:
     KUBECTL_VERSION: v1.35.7
     HELM_VERSION: v3.19.0
   before_script:
+    - !reference [.go-cache, before_script]
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends docker.io >/dev/null
     - curl -sSLf "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
     - curl -sSLfo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" && chmod +x /usr/local/bin/kubectl
@@ -108,6 +114,7 @@ e2e:
     - make test-e2e
   after_script:
     - make kind-down || true
+    - !reference [.go-cache, after_script]
   rules:
     - when: manual
       allow_failure: true
