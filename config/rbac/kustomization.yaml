@@ -18,3 +18,20 @@ resources:
 - metrics_auth_role.yaml
 - metrics_auth_role_binding.yaml
 - metrics_reader_role.yaml
+# For each CRD, "Admin", "Editor" and "Viewer" roles are scaffolded by
+# default, aiding admins in cluster management. Those roles are
+# not used by the spawnpoint itself. You can comment the following lines
+# if you do not want those helpers be installed with your Project.
+- steamserveraccount_admin_role.yaml
+- steamserveraccount_editor_role.yaml
+- steamserveraccount_viewer_role.yaml
+- gamebuild_admin_role.yaml
+- gamebuild_editor_role.yaml
+- gamebuild_viewer_role.yaml
+- serverlease_admin_role.yaml
+- serverlease_editor_role.yaml
+- serverlease_viewer_role.yaml
+- servertemplate_admin_role.yaml
+- servertemplate_editor_role.yaml
+- servertemplate_viewer_role.yaml
+

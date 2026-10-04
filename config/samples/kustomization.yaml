@@ -1,0 +1,7 @@
+## Append samples of your project ##
+resources:
+- spawnpoint_v1alpha1_servertemplate.yaml
+- spawnpoint_v1alpha1_serverlease.yaml
+- spawnpoint_v1alpha1_gamebuild.yaml
+- spawnpoint_v1alpha1_steamserveraccount.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

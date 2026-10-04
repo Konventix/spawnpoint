@@ -8,4 +8,37 @@ layout:
 - go.kubebuilder.io/v4
 projectName: spawnpoint
 repo: gitlab.sxcs.de/spawnpoint/spawnpoint
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: sxcs.de
+  group: spawnpoint
+  kind: ServerTemplate
+  path: gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: sxcs.de
+  group: spawnpoint
+  kind: ServerLease
+  path: gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: sxcs.de
+  group: spawnpoint
+  kind: GameBuild
+  path: gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: sxcs.de
+  group: spawnpoint
+  kind: SteamServerAccount
+  path: gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1
+  version: v1alpha1
 version: "3"

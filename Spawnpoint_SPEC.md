@@ -96,7 +96,15 @@ Deployment: ein Image, zwei Rollen (`api`, `controller`), analog zum Konventix-M
 
 ## 5\. Ressourcenmodell (CRDs)
 
-API-Gruppe: `spawnpoint.sxcs.de` (Vorschlag, siehe offene Punkte), Version `v1alpha1`.
+API-Gruppe: `spawnpoint.sxcs.de`, Version `v1alpha1`.
+
+Konventionen für alle vier CRDs:
+
+* **Namespaced**, alle im Namespace der Gameserver (`cs2`). Grund: Der Template-Reconciler setzt OwnerReferences vom Template auf den `Fleet`, und OwnerReferences über Namespaces hinweg sind nicht erlaubt. Credentials-Secrets, Token-Secrets, Build-Jobs, Basis-PVC und VolumeSnapshots liegen im selben Namespace.
+* Status-Subresource, `status.conditions` als `[]metav1.Condition`, `status.observedGeneration`.
+* `status.phase` als Enum mit den hier genannten Werten. Phasen sind eine Zusammenfassung, Entscheidungen im Code treffen Conditions und Felder.
+* Validierung möglichst per OpenAPI-Schema und CEL (`x-kubernetes-validations`) direkt im CRD, ohne Admission-Webhook.
+* Printer-Columns für `kubectl get` (Phase, wichtige Felder, Alter). Kurznamen: `stpl` (ServerTemplate), `sl` (ServerLease), `gb` (GameBuild), `ssa` (SteamServerAccount).
 
 ### 5.0 Warum CRDs
 

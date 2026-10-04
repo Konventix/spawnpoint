@@ -1,0 +1,9 @@
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: SteamServerAccount
+metadata:
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/managed-by: kustomize
+  name: steamserveraccount-sample
+spec:
+  # TODO(user): Add fields here

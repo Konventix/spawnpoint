@@ -1,0 +1,9 @@
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: ServerTemplate
+metadata:
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/managed-by: kustomize
+  name: servertemplate-sample
+spec:
+  # TODO(user): Add fields here
