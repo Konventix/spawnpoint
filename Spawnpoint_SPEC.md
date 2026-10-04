@@ -571,19 +571,23 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~Versionen~~: Kubernetes 1.35.7 (RKE2), Agones 1.61.0 (Allocator-Service und Ping nicht installiert, Allokation nur über die Kubernetes-API), ceph-csi-rbd 3.17.1, Snapshot-Controller v8.5, MetalLB 0.16.1, VolumeSnapshotClass `csi-rbd-snap`.
 * ~~Repo-Ort~~: `gitlab.sxcs.de/Spawnpoint/Spawnpoint`.
 
+* ~~RCON-Passwort pro Server~~ (05.10.2026): PoC-Variante. Ein initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, `pre.sh` exportiert es als `CS2\_RCONPW`, der Sidecar setzt es per Agones-SDK als Annotation am GameServer, der Lease-Reconciler übernimmt es ins Credentials-Secret. Die interne Endpunkt-Variante bleibt Option für später.
+* ~~CSTV-Port~~ (05.10.2026): `27020/UDP` kommt in den Service pro GameServer (Abschnitt 6.2).
+* ~~Konventix im Cluster~~ (05.10.2026): Konventix läuft im selben Cluster (Namespace `konventix`). Die Spawnpoint-API bekommt zunächst nur einen internen `Service`, keinen Ingress; Webhooks gehen clusterintern an den Konventix-Service.
+* ~~Steam-Web-API-Key~~ (05.10.2026): Der Key, den Konventix bereits nutzt, wird wiederverwendet: OpenBAO `rke2/prod/workloads/konventix/social`, Feld `STEAM\_API\_KEY`. Spawnpoint braucht dafür ein eigenes ExternalSecret und eine Leseberechtigung auf diesen Pfad (M8). Die Game-Server-Accounts entstehen damit unter dem Steam-Konto, dem dieser Key gehört; die Anforderungen aus Abschnitt 12 (nicht eingeschränkt, CS2 in der Bibliothek, Bann-Risiko) gelten für dieses Konto.
+* ~~Aufräumen im Cluster~~ (05.10.2026): Secret `allocator-client.default` im Namespace `cs2` wird gelöscht (vom Betreiber).
+* ~~Image-Pinning~~ (05.10.2026): `joedwards32/cs2` wird per Digest gepinnt, Ausgangspunkt ist der Digest, den der Prototyp-Fleet ausführt.
+
 Offen:
 
-1. **RCON-Passwort pro Server:** Der Prototyp nutzt ein gemeinsames Secret `cs2-rcon` für alle Server. Die Server werden vorab gestartet, das Passwort muss also beim Pod-Start feststehen. Optionen:
-
-   * PoC: initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, `pre.sh` exportiert es als `CS2\_RCONPW`, der Sidecar setzt es per Agones-SDK als Annotation am GameServer.
-   * Später: Sidecar meldet es über einen internen Spawnpoint-Endpunkt (authentifiziert per projiziertem ServiceAccount-Token), der Controller legt das Secret an.
-2. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen und den Pool vor dem Event ausreichend groß anlegen. Beobachtung: Ohne GSLT startet der Prototyp-Server, verbindet sich mit Steam und aktiviert VAC („No Steam account token was specified“). Zu prüfen, ob Clients ohne GSLT verbinden können und ob der Server in der Serverliste fehlt.
-3. **CSTV-Port:** CS2 startet mit `+tv\_port 27020`, der Prototyp-Service gibt aber nur 27015 frei.
-4. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
-5. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
-6. **Konventix im oder außerhalb des Clusters:** beeinflusst Netzwerkpfade für API und Webhooks.
-7. **Steam-Konto:** Vereinskonto festlegen (nicht eingeschränkt, Telefonnummer, CS2 in der Bibliothek), Web-API-Key erzeugen und in Vault ablegen.
-8. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
-9. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention).
-10. **Delta-Update-Dauer:** Bisher nur die Erstinstallation gemessen (Updater-Job 16 min).
-11. **Aufräumen im Cluster:** Secret `allocator-client.default` im Namespace `cs2` stammt vom deaktivierten Allocator und wird nicht gebraucht.
+1. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen und den Pool vor dem Event ausreichend groß anlegen. Beobachtung: Ohne GSLT startet der Prototyp-Server, verbindet sich mit Steam und aktiviert VAC („No Steam account token was specified“). Zu prüfen, ob Clients ohne GSLT verbinden können und ob der Server in der Serverliste fehlt.
+2. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
+3. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
+4. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
+5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention).
+6. **Delta-Update-Dauer:** Bisher nur die Erstinstallation gemessen (Updater-Job 16 min).
+7. **Event-IDs bei wiederverwendetem Idempotency-Key:** Wird ein Key nach vollständiger Freigabe erneut verwendet, entstehen dieselbe Lease-ID und dieselben Event-IDs, Konventix würde das neue `lease.ready` deduplizieren. Optionen: `metadata.uid` in den Hash aufnehmen oder Wiederverwendung verbieten.
+8. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
+9. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
+10. **Fehlende Lese-Endpunkte:** `GET /v1/leases` (Resync von Konventix nach Ausfall) und `GET /v1/builds/{name}`.
+11. **Autorisierung:** Reicht „jeder gültige Client“, oder Scopes für `credentials` und `promote`?
