@@ -126,6 +126,7 @@ metadata:
 spec:
   game: cs2
   buildPolicy: auto          # auto | manual
+  promotedBuild: ""          # optional, GameBuild für buildPolicy manual (gesetzt per promote)
   bufferSize: 2              # Anzahl Ready-Server im Fleet
   defaultTTLSeconds: 7200
   maxTTLSeconds: 21600
@@ -140,8 +141,24 @@ status:
   activeBuild: cs2-12345678  # Name des GameBuild
   fleetRef: cs2-competitive
   readyReplicas: 2
-  conditions: \[]
+  allocatedReplicas: 1
+  observedGeneration: 1
+  conditions: \[]          # Ready, PoolExhausted (siehe 6.2)
 ```
+
+Validierung (OpenAPI und CEL im CRD):
+
+* Name höchstens 63 Zeichen, weil er als Fleet-Name und als Label-Wert (`agones.dev/fleet`, `spawnpoint.sxcs.de/template`) dient.
+* `game`: Enum, derzeit nur `cs2`.
+* `buildPolicy`: `auto` oder `manual`, Default `auto`.
+* `promotedBuild`: optional, Name eines GameBuild (DNS-Subdomain). `POST /v1/builds/{name}/promote` setzt es. Bei `buildPolicy: manual` wechselt der Template-Reconciler `status.activeBuild` darauf, bei `auto` wird es ignoriert.
+* `bufferSize`: 0 bis 100, Default 2.
+* `defaultTTLSeconds` (Default 7200) und `maxTTLSeconds` (Default 21600): je 60 bis 604800 (7 Tage), `defaultTTLSeconds <= maxTTLSeconds`.
+* `cpuClass`: optional, gültiger Label-Wert.
+* `resources`: Pflicht. `cpu` muss eine positive ganze Zahl von CPUs sein (`2`, `2000m`, nicht `1500m`), `memory` positiv.
+* `configBundleURL`: leer oder absolute `http`/`https`-URL, höchstens 2048 Zeichen.
+* `env`: höchstens 64 Einträge, Schlüssel sind Env-Namen (`[A-Za-z_][A-Za-z0-9_]*`, höchstens 128 Zeichen), Werte höchstens 4096 Zeichen. Vom Controller verwaltete Variablen (`SRCDS\_TOKEN`, `CS2\_RCONPW`, `CS2\_CFG\_URL`, `CS2\_SKIP\_UPDATE`) sind verboten.
+* Das CS2-Image steht nicht im Template, es ist Controller-Konfiguration (gepinnt, siehe Abschnitt 9).
 
 ### 5.2 ServerLease
 
@@ -151,7 +168,7 @@ Ein Lease steht für einen Server, der einem Verbraucher (z. B. einem Match) fü
 apiVersion: spawnpoint.sxcs.de/v1alpha1
 kind: ServerLease
 metadata:
-  name: lease-3f9a1c2b7d4e5f60   # aus Hash des Idempotency-Keys
+  name: lease-d74377905d39a64b   # aus Hash des Idempotency-Keys
   labels:
     spawnpoint.sxcs.de/template: cs2-competitive
 spec:
@@ -169,12 +186,24 @@ status:
     host: 10.99.142.111
     port: 27015
     tvPort: 27020
-  credentialsRef: lease-3f9a1c2b7d4e5f60-credentials   # Secret
+  credentialsRef: lease-d74377905d39a64b-credentials   # Secret
   allocatedAt: "2026-10-04T18:00:00Z"
   expiresAt: "2026-10-04T20:00:00Z"
   notifiedPhase: Ready           # zuletzt erfolgreich per Webhook gemeldete Phase
-  conditions: \[]
+  observedGeneration: 1
+  conditions: \[]                # Allocated, Ready
 ```
+
+Name: `lease-` plus die ersten 8 Byte des SHA-256 des Idempotency-Keys als Hex (16 Zeichen). Die Funktion `LeaseNameForIdempotencyKey` im API-Paket ist der gemeinsame Vertrag von REST-API und Controller. Die Annotation `spawnpoint.sxcs.de/request-hash` (Konstante `RequestHashAnnotation`) hält den Hash des normalisierten REST-Requests für den Abgleich bei Wiederholungen (siehe 7).
+
+Validierung (OpenAPI und CEL im CRD):
+
+* Name höchstens 63 Zeichen, weil er als Label-Wert `spawnpoint.sxcs.de/lease` am GameServer steht. Dass der Name zum Idempotency-Key passt, prüft die REST-API, CEL kann kein SHA-256.
+* `templateRef`: Pflicht, DNS-Label (höchstens 63 Zeichen), unveränderlich.
+* `idempotencyKey`: Pflicht, 1 bis 255 druckbare ASCII-Zeichen, unveränderlich.
+* `ttlSeconds`: Pflicht, 60 bis 604800, zählt ab `status.allocatedAt`. Renew darf sie nur erhöhen, nie verkürzen (CEL `self >= oldSelf`). Fehlt die TTL im REST-Request, setzt die API `defaultTTLSeconds` des Templates ein. Die Obergrenze `maxTTLSeconds` des Templates prüfen REST-API und Reconciler, weil CEL keine anderen Objekte lesen kann.
+* `allocationDeadlineSeconds`: 10 bis 3600, Default 300.
+* `labels`: höchstens 32 Einträge, Schlüssel und Werte gültige Kubernetes-Label-Schlüssel und -Werte. Schlüssel mit den Präfixen `spawnpoint.sxcs.de`, `agones.dev`, `kubernetes.io` und `k8s.io` (auch Subdomains) sind reserviert. Unveränderlich, weil sie nur bei der Allokation übernommen werden.
 
 Phasen:
 

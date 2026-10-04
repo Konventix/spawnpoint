@@ -4,6 +4,13 @@ metadata:
   labels:
     app.kubernetes.io/name: spawnpoint
     app.kubernetes.io/managed-by: kustomize
-  name: serverlease-sample
+    spawnpoint.sxcs.de/template: cs2-competitive
+  # LeaseNameForIdempotencyKey("konventix-match-4711")
+  name: lease-d74377905d39a64b
 spec:
-  # TODO(user): Add fields here
+  templateRef: cs2-competitive
+  idempotencyKey: konventix-match-4711
+  ttlSeconds: 7200
+  allocationDeadlineSeconds: 300
+  labels:
+    konventix.match-id: "4711"
