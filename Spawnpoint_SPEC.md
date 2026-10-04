@@ -1,0 +1,529 @@
+# Spawnpoint: Projektumfang und Spezifikation
+
+Status: Entwurf, Stand 04.10.2026
+Zweck dieses Dokuments: Einstieg für eine Code-Session (Agentic Coding). Enthält Kontext, Architektur, CRDs, API, Updater, Meilensteine, Teststrategie, harte Regeln für den Agenten und offene Punkte.
+
+\---
+
+## 1\. Kontext
+
+Spawnpoint ist ein Dienst im eigenen RKE2-Cluster, der Gameserver (zunächst CS2) auf Anfrage bereitstellt. Er verhält sich gegenüber Konventix wie ein Cloud-Provider: Konventix least Server über eine API und kennt weder Agones noch Kubernetes.
+
+Umgebung:
+
+* **Konventix** (Laravel 13, modular): Das Modul **GameOps** enthält das Interface `ServerProvider` mit dem Treiber `SpawnpointDriver` sowie den `MatchHandler` mit TMT2-Treiber. Das Modul **Competition** kennt weder Spawnpoint noch TMT2.
+* **RKE2-Cluster** mit **Agones** (GameServer, Fleet, GameServerAllocation), **Ceph RBD** über ceph-csi (Copy-on-Write-Klone aus VolumeSnapshots), **TMT2** (Match-Lebenszyklus, spricht per RCON und Log-HTTP mit den CS2-Servern).
+* **CS2-Image:** `joedwards32/cs2` (Spieldateien ca. 60 GB unter `/home/steam/cs2-dedicated`, Konfiguration per Env, Hooks `pre.sh`/`post.sh`).
+* **Auth-Infrastruktur:** Authentik (OIDC), Vault.
+* **Steam:** Ein eigenes Steam-Konto des Vereins mit Web-API-Key. Spawnpoint erzeugt und verwaltet die GSLTs selbst über das `IGameServersService`.
+
+Rahmenbedingungen:
+
+* Keine Mandantenfähigkeit. Ein Betreiber, ein Cluster.
+* LAN-Größenordnung (SXLAN, ca. 160 Plätze), aber saubere Schnittstellen für spätere Erweiterung (Matchmaking, Fun-Server, On-Demand-Skalierung).
+* Entwicklung zu 100 % per Agentic Coding. Go und kubebuilder sind für den Betreiber neu, deshalb tragen Tests und klare Regeln die Verifikation.
+
+## 2\. Ziele und Nicht-Ziele
+
+Ziele:
+
+* Server über Templates anfordern (`cs2-competitive` statt Image und Env).
+* Lease-Semantik mit TTL, Renew und Release. Hängende Server räumt Spawnpoint selbst auf.
+* Asynchrones API-Modell mit Idempotenz und Events.
+* Automatisierter Update-Pfad für die CS2-Spieldateien (Golden Snapshot, Verifikation, Rollout).
+* Zugangsdaten pro Server (RCON, Server-Passwort) werden von Spawnpoint verwaltet und über das Lease ausgeliefert.
+* GSLTs werden per Steam Web API bei Bedarf erzeugt und in einem Pool wiederverwendet. Konfiguriert wird nur ein Steam-Web-API-Key statt einzelner Tokens.
+
+Nicht-Ziele (vorerst):
+
+* Mandantenfähigkeit, Quotas pro Tenant, Abrechnung.
+* Multi-Cluster und Placement über Standorte (API lässt dafür Platz über ein `placement`-Feld).
+* Match-Logik. Die liegt in Konventix (Competition) und TMT2.
+* Matchmaking.
+
+## 3\. Architektur
+
+```
+Konventix (GameOps)                     RKE2-Cluster
++---------------------+   acquire     +--------------------------------------+
+| ServerProvider      | ------------> | Spawnpoint API                       |
+|  (SpawnpointDriver) | <------------ |   (REST, OpenAPI, OIDC, SSE/Webhook) |
++---------------------+   ready       |              |                       |
+| MatchHandler (TMT2) |               |        ServerLease / ServerTemplate  |
++---------------------+               |        / GameBuild                   |
+|        / SteamServerAccount (CRDs)   |
+          |  create match             |              |                       |
+          v                           | Spawnpoint Controller                |
+        TMT2  <-- RCON, logs -->      |   Lease-, Template-, Build-Reconciler|
+                     ^                |              | allocate              |
+                     |                |              v                       |
+                     +--------------- | Agones (Fleet, Allocation)           |
+                                      |              | manages               |
+                                      |              v                       |
+                                      | CS2-Fleet: Pods (cs2 + sidecar)      |
+                                      |              ^ CoW-Klon              |
+                                      | Ceph RBD: Basis-PVC, VolumeSnapshots |
+                                      +--------------------------------------+
+```
+
+Zusätzlich spricht der Controller mit der Steam Web API (`IGameServersService`), um die GSLTs zu verwalten.
+
+Komponenten:
+
+|Komponente|Aufgabe|
+|-|-|
+|API (Rolle `api`)|REST-Fassade, legt CRs an und liest sie. Kein eigener Zustand. Mehrfach skalierbar. Dazu interne Endpunkte für Pods (Token-Claim).|
+|Controller (Rolle `controller`)|Reconciler für `ServerLease`, `ServerTemplate`, `GameBuild`, `SteamServerAccount`. Leader-Election. Einziger Halter des Steam-Web-API-Keys.|
+|Sidecar|Läuft im CS2-Pod. Agones-SDK (`Ready`, `Health`), RCON-Bereitschaftsprüfung, Credentials.|
+|initContainer `token-claim`|Läuft im CS2-Pod vor dem Server. Holt beim internen API-Endpunkt ein GSLT und legt es für `pre.sh` ab.|
+|Versionswächter|CronJob, prüft die Steam-Build-ID und legt bei neuer Version ein `GameBuild` an.|
+|Build-Job|Kubernetes-Job mit steamcmd, aktualisiert das Basis-PVC. Wird vom Build-Controller gestartet.|
+
+Deployment: ein Image, zwei Rollen (`api`, `controller`), analog zum Konventix-Muster. Zustand ausschließlich in etcd (CRDs), keine eigene Datenbank.
+
+## 4\. Technologie-Stack
+
+* Go (aktuelle stabile Version, im Repo pinnen)
+* kubebuilder (v4-Layout) mit controller-runtime
+* Agones Go-Clientset und CRD-Typen (Agones-Version pinnen, passend zum Cluster)
+* Agones Go-SDK für den Sidecar
+* API: OpenAPI-first, Codegenerierung mit `oapi-codegen` oder `ogen`, Router `net/http` oder chi
+* Auth: OIDC-Client-Credentials über Authentik (JWT-Validierung in der API)
+* Steam Web API (`IGameServersService`) über einen kleinen eigenen HTTP-Client
+* Metriken: Prometheus (controller-runtime-Metriken plus eigene)
+* Tests: envtest, Table-Tests, Fake-Clients, kind mit Agones für E2E
+* Distroless-Image, Deployment per GitOps (Rancher Fleet)
+
+## 5\. Ressourcenmodell (CRDs)
+
+API-Gruppe: `spawnpoint.sxcs.de` (Vorschlag, siehe offene Punkte), Version `v1alpha1`.
+
+### 5.0 Warum CRDs
+
+* **Die CRDs sind die Datenbank.** Spawnpoint hat wenig Zustand, der sich selten ändert (einige Dutzend Leases, eine Handvoll Builds und Steam-Accounts). Dafür reicht etcd, es gibt kein Postgres mit Backup und Migrationen.
+* **Jedes CRD bringt Reconciliation mit.** Der Controller gleicht Soll und Ist laufend ab, auch nach einem Absturz. Das trägt TTL, hängende Server, abgelaufene Tokens und halb fertige Builds.
+* **Debugbarkeit:** `kubectl get serverleases,gamebuilds,steamserveraccounts` zeigt den Zustand ohne eigenes Admin-UI.
+* **Nicht in etcd:** Metriken, Logs, Chat und große Daten. Ein Objekt ist auf etwa 1,5 MB begrenzt, und etcd ist nicht für hohe Schreibraten gedacht.
+* **Kosten:** Beim Wechsel von `v1alpha1` auf `v1` mit Feldumbauten werden Conversion-Webhooks nötig. Filtern geht nur über Labels, Joins gibt es nicht. Jedes CRD ist ein weiterer Reconciler, der geprüft werden muss.
+
+### 5.1 ServerTemplate
+
+Beschreibt eine Server-Variante. Ein Template gehört zu genau einem Agones-`Fleet`, den der Template-Reconciler verwaltet.
+
+```yaml
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: ServerTemplate
+metadata:
+  name: cs2-competitive
+spec:
+  game: cs2
+  buildPolicy: auto          # auto | manual
+  bufferSize: 2              # Anzahl Ready-Server im Fleet
+  defaultTTLSeconds: 7200
+  maxTTLSeconds: 21600
+  cpuClass: fast             # wird zu nodeSelector spawnpoint.sxcs.de/cpu-class
+  resources:                 # Guaranteed QoS, ganze CPUs
+    cpu: "2"
+    memory: 4Gi
+  configBundleURL: ""        # optional, an CS2\_CFG\_URL
+  env:                       # zusätzliche Env für das CS2-Image
+    CS2\_SERVER\_HIBERNATE: "0"
+status:
+  activeBuild: cs2-12345678  # Name des GameBuild
+  fleetRef: cs2-competitive
+  readyReplicas: 2
+  conditions: \[]
+```
+
+### 5.2 ServerLease
+
+Ein Lease steht für einen Server, der einem Verbraucher (z. B. einem Match) für begrenzte Zeit zugeordnet ist.
+
+```yaml
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: ServerLease
+metadata:
+  name: lease-3f9a1c2b7d4e5f60   # aus Hash des Idempotency-Keys
+  labels:
+    spawnpoint.sxcs.de/template: cs2-competitive
+spec:
+  templateRef: cs2-competitive
+  idempotencyKey: "konventix-match-4711"
+  ttlSeconds: 7200
+  allocationDeadlineSeconds: 300  # danach Failed, wenn kein Server frei
+  labels:                         # frei, werden an den GameServer übernommen
+    konventix.match-id: "4711"
+status:
+  phase: Ready                    # Pending | Allocating | Ready | Released | Expired | Failed
+  gameServerName: cs2-competitive-abcde-xyz12
+  build: cs2-12345678
+  endpoint:
+    host: 10.94.107.13
+    port: 7123
+    tvPort: 7124
+  credentialsRef: lease-3f9a1c2b7d4e5f60-credentials   # Secret
+  allocatedAt: "2026-10-04T18:00:00Z"
+  expiresAt: "2026-10-04T20:00:00Z"
+  notifiedPhase: Ready           # zuletzt erfolgreich per Webhook gemeldete Phase
+  conditions: \[]
+```
+
+Phasen:
+
+```
+Pending -> Allocating -> Ready -> Released
+                     \\          \\-> Expired
+                      \\-> Failed
+```
+
+### 5.3 GameBuild
+
+Ein Build pro Steam-Build-ID. Entsteht durch den Versionswächter oder manuell.
+
+```yaml
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: GameBuild
+metadata:
+  name: cs2-12345678
+spec:
+  game: cs2
+  steamAppId: 730
+  branch: public
+  buildId: "12345678"
+status:
+  phase: Verified        # Pending | Downloading | Snapshotting | Verifying | Verified | Failed
+  snapshotName: cs2-12345678
+  reportedVersion: ""    # Ausgabe von RCON "version" im Verifikationslauf
+  startedAt: ""
+  finishedAt: ""
+  conditions: \[]
+```
+
+### 5.4 SteamServerAccount
+
+Ein Steam-Game-Server-Account mit GSLT. Spawnpoint erzeugt und verwaltet diese Accounts selbst über die Steam Web API.
+
+```yaml
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: SteamServerAccount
+metadata:
+  name: gslt-730-0007
+  labels:
+    spawnpoint.sxcs.de/app-id: "730"
+spec:
+  appId: 730
+  memo: spawnpoint/gslt-730-0007
+status:
+  phase: Assigned          # Free | Assigned | Expired | Failed
+  steamId: "<steamid>"
+  tokenSecretRef: gslt-730-0007-token
+  assignedTo: cs2-competitive-abcde-xyz12   # GameServer-Name
+  assignedAt: ""
+  lastCheckedAt: ""
+  conditions: \[]
+```
+
+Das Token selbst steht nur im referenzierten Secret, nie im Status.
+
+## 6\. Controller-Verhalten
+
+### 6.1 Lease-Reconciler
+
+1. Neues Lease: Finalizer setzen, Phase `Pending`.
+2. `Allocating`: `GameServerAllocation` gegen den Fleet des Templates (Selector auf `agones.dev/fleet`, `gameServerState: Ready`), dabei Labels setzen: `spawnpoint.sxcs.de/lease=<lease>` plus `spec.labels`.
+3. Erfolg: Endpoint aus dem GameServer-Status übernehmen, Credentials-Secret für das Lease anlegen (Inhalt aus den Server-Credentials, siehe Abschnitt 9), `expiresAt` setzen, Phase `Ready`, Event `lease.ready`.
+4. Kein Server frei: mit Backoff erneut versuchen, bis `allocationDeadlineSeconds` erreicht ist, dann `Failed`, Event `lease.failed`.
+5. TTL: `RequeueAfter` bis `expiresAt`. Bei Ablauf GameServer löschen, Phase `Expired`, Event `lease.expired`.
+6. Löschen des Leases (Release): Finalizer löscht den GameServer und das Credentials-Secret, Phase `Released`, Event `lease.released`.
+7. Renew: API patcht `spec.ttlSeconds` (begrenzt durch `maxTTLSeconds`), Reconciler berechnet `expiresAt` neu.
+
+Invarianten:
+
+* Ein Lease ist mit höchstens einem GameServer verknüpft. Vor einer neuen Allokation prüfen, ob bereits ein GameServer mit dem Lease-Label existiert (Controller-Neustart mitten in der Allokation).
+* Zustand nur im CR-Status, nie im Speicher.
+* Status-Updates über die Status-Subresource, mit Konfliktbehandlung (Patch oder Retry).
+* Webhook-Zustellung über den Status: `status.notifiedPhase` hält die zuletzt erfolgreich gemeldete Phase. Weicht sie von `status.phase` ab, sendet der Reconciler das Event erneut (mit Backoff), bis Konventix mit 2xx bestätigt. Es gibt keine eigene Outbox.
+
+### 6.2 Template-Reconciler
+
+* Erzeugt und aktualisiert den `Fleet` zum Template (OwnerReference auf das Template).
+* Fleet-Strategie `RollingUpdate`. `Allocated`-GameServer werden von Agones nicht ersetzt.
+* Setzt im Pod-Template das Volume für die Spieldateien als generic ephemeral volume mit `dataSource` auf den `VolumeSnapshot` des aktiven Builds (siehe Abschnitt 8, offen bis Meilenstein 1 bestätigt).
+* `buildPolicy: auto`: Wechselt `status.activeBuild` auf den neuesten `Verified`-Build und patcht den Fleet.
+* `buildPolicy: manual`: Wechsel erst nach `POST /v1/builds/{name}/promote`.
+* Setzt Ports: `27015` als `TCPUDP` (Game), CSTV als zusätzlichen UDP-Port, `portPolicy: Dynamic`.
+* Setzt `nodeSelector` nach `cpuClass`, Requests gleich Limits (Guaranteed QoS).
+
+### 6.3 Build-Controller
+
+1. Neues `GameBuild`: Phase `Downloading`, Job starten (steamcmd `+login anonymous +app\_update 730 validate` auf das Basis-PVC).
+2. Job erfolgreich: Phase `Snapshotting`, `VolumeSnapshot` des Basis-PVC anlegen, auf `readyToUse` warten.
+3. Phase `Verifying`: Test-GameServer aus dem Snapshot starten (eigener Mini-Fleet oder einzelner GameServer, nicht im produktiven Fleet). Bestanden, wenn der GameServer `Ready` meldet und RCON `version` antwortet.
+4. Test-GameServer löschen, Phase `Verified` oder `Failed`, Event `build.verified` bzw. `build.failed`.
+5. Es läuft immer nur ein Build-Job gleichzeitig (Basis-PVC ist RWO).
+
+### 6.4 Versionswächter
+
+* CronJob, z. B. alle 5 Minuten.
+* Liest die aktuelle Build-ID: `steamcmd +login anonymous +app\_info\_update 1 +app\_info\_print 730 +quit`, Branch `public`.
+* Legt ein `GameBuild` an, wenn die Build-ID neu ist. Idempotent über den Namen `cs2-<buildid>`.
+* Alternative Quelle zum Prüfen: Steam Web API `ISteamApps/UpToDateCheck` mit der Version aus `steam.inf` (Zuverlässigkeit für CS2 offen).
+* Metrik: installierter Build gegenüber aktuellem Build.
+
+### 6.5 Token-Pool-Reconciler (SteamServerAccount)
+
+* **Poolgröße:** Ziel ist die maximale Zahl gleichzeitiger Server über alle Templates plus eine konfigurierbare Reserve. Fehlt Kapazität, `CreateAccount` (App 730, Memo `spawnpoint/<name>`), Token ins Secret.
+* **Claim:** Der interne Endpunkt weist einen `Free`-Account einem GameServer zu (Phase `Assigned`, `assignedTo`). Idempotent über den GameServer-Namen: Ein zweiter Claim desselben GameServers liefert denselben Account. Zuweisung per optimistischer Nebenläufigkeit (`resourceVersion`), bei Konflikt den nächsten freien Account nehmen.
+* **Freigabe:** Watch auf GameServer. Wird der zugewiesene GameServer gelöscht, geht der Account zurück auf `Free`. Ein Token darf nie zwei laufenden Servern gleichzeitig zugeordnet sein.
+* **Abgleich:** periodisch `GetAccountList`. Abgelaufene Tokens per `ResetLoginToken` erneuern und das Secret aktualisieren. Steam-Accounts mit Spawnpoint-Memo ohne passendes CR per `DeleteAccount` löschen. CRs ohne Steam-Account auf `Failed`.
+* **Schrumpfen:** freie Accounts oberhalb der Zielgröße nach einer Wartezeit löschen, nie unter ein Minimum.
+* **Valve-Grenzen:** höchstens 1000 Server-Accounts pro Steam-Konto. Ein Token pro gleichzeitig laufendem Server (ein zweiter Server mit demselben Token trennt den ersten). Ein Passwort-Reset des Kontos über den Steam-Support regeneriert alle Tokens, der Abgleich muss das erkennen. Lange ungenutzte Tokens laufen ab.
+
+## 7\. REST-API
+
+Basis: `/v1`, JSON, Fehler als `application/problem+json`. Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik).
+
+|Methode|Pfad|Zweck|
+|-|-|-|
+|GET|`/v1/templates`|Templates auflisten|
+|GET|`/v1/templates/{name}`|Template mit aktivem Build und freien Servern|
+|POST|`/v1/leases`|Lease anfordern. Header `Idempotency-Key` Pflicht. Antwort 202|
+|GET|`/v1/leases/{id}`|Phase, Endpoint, Ablaufzeit|
+|GET|`/v1/leases/{id}/credentials`|RCON- und Server-Passwort (auditiert)|
+|POST|`/v1/leases/{id}/renew`|TTL verlängern|
+|DELETE|`/v1/leases/{id}`|Freigeben|
+|GET|`/v1/capacity`|Ready-Server pro Template|
+|GET|`/v1/builds`|Builds und ihre Phasen|
+|POST|`/v1/builds/{name}/promote`|Build manuell aktivieren (bei `buildPolicy: manual`)|
+|GET|`/v1/events`|Server-Sent Events|
+|GET|`/healthz`, `/readyz`, `/metrics`|Betrieb|
+
+Später: `POST /v1/reservations` (Kapazität vorab), `placement` in Lease-Requests.
+
+### Interne Endpunkte (nur aus dem Cluster)
+
+|Methode|Pfad|Zweck|
+|-|-|-|
+|POST|`/internal/v1/tokens/claim`|GSLT für einen GameServer anfordern. Auth über projiziertes ServiceAccount-Token (TokenReview), GameServer-Name aus der Downward API. Idempotent pro GameServer|
+
+Die internen Endpunkte sind nur aus dem Namespace der CS2-Pods erreichbar (NetworkPolicy) und nicht über den externen Ingress.
+
+Beispiel `POST /v1/leases`:
+
+```json
+{
+  "template": "cs2-competitive",
+  "ttlSeconds": 7200,
+  "labels": { "konventix.match-id": "4711" }
+}
+```
+
+Antwort 202:
+
+```json
+{ "id": "lease-3f9a1c2b7d4e5f60", "phase": "Pending" }
+```
+
+Idempotenz: Der Lease-Name wird aus einem Hash des `Idempotency-Key` gebildet. Ein zweiter Request mit demselben Key liefert das bestehende Lease zurück.
+
+### Events
+
+Typen: `lease.ready`, `lease.failed`, `lease.expired`, `lease.released`, `build.verified`, `build.failed`.
+
+Zustellung:
+
+* Webhook an eine konfigurierte Konventix-URL, Header `X-Spawnpoint-Event-Id` (für Deduplizierung) und `X-Spawnpoint-Signature: sha256=<HMAC des Bodys>`. Retry mit Backoff. Der Zustellzustand steht im CR-Status (`status.notifiedPhase`, siehe 6.1). Die Event-ID wird deterministisch aus Ressourcenname und Phase gebildet, damit Wiederholungen dedupliziert werden können.
+* SSE unter `/v1/events` für Dashboards und Debugging.
+
+Payload (Beispiel):
+
+```json
+{
+  "id": "evt-01J9...",
+  "type": "lease.ready",
+  "occurredAt": "2026-10-04T18:00:03Z",
+  "lease": "lease-3f9a1c2b7d4e5f60",
+  "labels": { "konventix.match-id": "4711" }
+}
+```
+
+Credentials sind nie Teil eines Events.
+
+## 8\. Speicher und Updates (Ceph)
+
+* Ein dauerhaftes **Basis-PVC** (RBD, RWO) enthält die CS2-Spieldateien. Nur der Build-Job schreibt darauf, inkrementell per steamcmd (nur Delta-Downloads).
+* Pro verifiziertem Build ein **VolumeSnapshot** `cs2-<buildid>`.
+* Server klonen immer von einem Snapshot des Basis-PVC, nie von einem Klon. Damit bleibt die Clone-Tiefe bei eins (ceph-csi hat Clone-Depth-Limits, ab denen geflattened wird).
+* Klon pro Server: generic ephemeral volume im Pod-Template mit `dataSource` auf den Snapshot. Agones kennt keine `volumeClaimTemplates` pro GameServer, daher ist das der vorgesehene Weg. **Muss in Meilenstein 1 bestätigt werden.**
+* Demos und Logs nicht in den Klon schreiben (separates Volume oder S3-Upload im `post.sh`).
+* Retention (später): alte Snapshots löschen, wenn kein GameServer mehr darauf verweist, die letzten zwei oder drei behalten.
+
+Update-Ablauf: Versionswächter → `GameBuild` → Job → Snapshot → Verifikation → Template-Reconciler patcht Fleet → `RollingUpdate` ersetzt `Ready`-Server.
+
+Event-Policy: Spieler mit aktualisiertem Client können sich in der Regel nicht mit Servern auf altem Build verbinden. Während Events daher Bauen und Verifizieren automatisch, Aktivierung per `promote` (`buildPolicy: manual`). Außerhalb von Events `auto`.
+
+## 9\. CS2-Pod und Sidecar
+
+Pod-Template (vom Template-Reconciler erzeugt):
+
+* Container `cs2` (`joedwards32/cs2`, Version gepinnt), läuft als uid 1000, `fsGroup: 1000`.
+* Container `sidecar` (Spawnpoint-Image, Rolle `sidecar`).
+* Volume `cs2-data` (ephemeral, Klon des aktiven Snapshots) auf `/home/steam/cs2-dedicated`.
+* Env u. a.: `CS2\_SERVER\_HIBERNATE=0`, `CS2\_RCONPW`. `SRCDS\_TOKEN` steht nicht im Template, sondern kommt aus dem initContainer.
+* initContainer `token-claim`: ruft `POST /internal/v1/tokens/claim` auf und schreibt das GSLT in ein gemeinsames `emptyDir`. `pre.sh` exportiert es als `SRCDS\_TOKEN`. Schlägt der Claim fehl, bleibt der Pod im Init-Zustand und versucht es erneut. Kein Server startet ohne Token.
+* Das automatische Steam-Update beim Containerstart soll entfallen oder nur noch No-op sein, weil der Klon bereits aktuell ist (prüfen, ob das Image einen Schalter dafür hat, sonst per `pre.sh` bzw. eigenem Entrypoint lösen).
+
+Sidecar:
+
+* Agones-SDK: `Health`-Pings, `Ready`, sobald der Server per RCON antwortet und die Map geladen ist.
+* Liest das RCON-Passwort (siehe offene Punkte zur Erzeugung) und macht es für Spawnpoint abrufbar.
+* Kein Wissen über TMT2 oder Matches.
+
+TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`logaddress\_add\_http`). Spawnpoint muss nur sicherstellen, dass TMT2 den Pod erreicht und der Pod TMT2 erreicht.
+
+## 10\. Scheduling und Hardware
+
+* kubelet `cpu-manager-policy=static` mit `full-pcpus-only=true`, auf Dual-Socket-Nodes `topology-manager-policy=single-numa-node`.
+* Guaranteed QoS, ganzzahlige CPU-Requests gleich Limits, keine Bruchteil-Limits (CFS-Throttling verursacht Tick-Jitter).
+* Node-Label `spawnpoint.sxcs.de/cpu-class`:
+
+  * `fast`: Ryzen 7 3800X (pve-node-107-13)
+  * `standard`: Xeon E5-2650 v2
+  * Westmere/Nehalem-Nodes (X5650, X5690, E5520) nicht für CS2 einplanen. Vorher prüfen, ob die CS2-Server-Binary dort überhaupt startet (fehlendes AVX).
+* Falls RKE2-Nodes VMs auf Proxmox sind: CPU-Typ `host` und vCPU-Pinning (`affinity`) in PVE.
+* Hinweis: Das Inventar-Skript gibt bei den Xeons Threads statt Kerne pro Socket aus.
+
+## 11\. Integration mit Konventix
+
+* Interface `ServerProvider` in GameOps: `acquire(spec): Lease`, `release(lease)`, `status(lease)`. Reservierung später als optionale zweite Fähigkeit (damit ein Pelican-Treiber das Basis-Interface weiter erfüllt).
+* `SpawnpointDriver`: PHP-Client aus der OpenAPI-Spec generiert, Contract-Tests gegen die Spec.
+* Idempotency-Key = Konventix-`match\_id`.
+* `lease.ready` entspricht dem GameOps-Event `ServerAssigned`.
+* Ablauf: `acquire` → `lease.ready` → Credentials holen → `MatchHandler` legt Match in TMT2 an (`gameServer.ip/port/rconPassword`, `tmtLogAddress` aus Sicht des Pods) → bei `MATCH\_END` von TMT2 `release`.
+* Spawnpoint kennt TMT2 nicht.
+
+## 12\. Sicherheit
+
+* API nur mit gültigem OIDC-Token (Authentik, Client-Credentials für Konventix).
+* Webhooks HMAC-signiert, Secret in Vault.
+* Credentials nur über `/credentials`, jeder Abruf wird geloggt.
+* Steam-Web-API-Key nur in Vault und nur im Controller. Pods sehen ausschließlich ihr eigenes GSLT.
+* Eigenes Steam-Konto des Vereins, nicht persönlich: nicht eingeschränkt, Telefonnummer hinterlegt, CS2 in der Bibliothek. Wird ein Server-Account gebannt, kann der Spielzugang des Kontos eingeschränkt werden, deshalb die Trennung vom persönlichen Konto.
+* NetworkPolicies: TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Ingress auf die Spawnpoint-API nur aus dem Konventix-Netz.
+* RBAC des Controllers minimal (eigene CRDs, Agones-Ressourcen, Jobs, VolumeSnapshots, PVCs und Secrets im eigenen Namespace).
+* Agentic Coding: Agent arbeitet gegen kind oder einen Dev-Namespace mit eng begrenztem kubeconfig, nie gegen den produktiven Cluster.
+
+## 13\. Beobachtbarkeit
+
+Metriken (zusätzlich zu controller-runtime):
+
+* `spawnpoint\_leases{phase,template}`
+* `spawnpoint\_allocation\_duration\_seconds`
+* `spawnpoint\_ready\_servers{template}`
+* `spawnpoint\_build\_installed{template}` und `spawnpoint\_build\_latest`
+* `spawnpoint\_build\_duration\_seconds{phase}`
+* `spawnpoint\_webhook\_failures\_total`
+* `spawnpoint\_steam\_accounts{phase}`
+* `spawnpoint\_steam\_api\_errors\_total{method}`
+
+Alerts: Build-Abweichung länger als X Minuten, keine Ready-Server, Lease in `Failed`, kein freier Steam-Account, Fehler der Steam API.
+
+## 14\. Meilensteine
+
+Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
+
+|#|Inhalt|Ergebnis|
+|-|-|-|
+|M0|Repo, `kubebuilder init`, CI mit `make test`, kind-Setup mit Agones, CLAUDE.md|Grüne Pipeline mit leerem Projekt|
+|M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer|
+|M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt|
+|M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
+|M4|Verifikation per Test-GameServer|`Verified`/`Failed` zuverlässig|
+|M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build|
+|M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar|
+|M7|API-Fassade, Auth, Webhooks, SSE|Lease über REST anfordern|
+|M8|`SteamServerAccount`-CRD, Token-Pool-Reconciler, interner Claim-Endpunkt, initContainer|Jeder Server startet mit eigenem, automatisch erzeugtem GSLT|
+|M9|Sidecar (SDK, RCON-Check, Credentials)|Server meldet `Ready` erst, wenn er spielbar ist|
+|M10|`SpawnpointDriver` in Konventix|Ende-zu-Ende: Match → Lease → TMT2|
+
+Bis M8 laufen Test-Server mit einem manuell erzeugten GSLT, oder ohne Token, falls der LAN-Betrieb das zulässt.
+
+Später: Reservierungen, Snapshot-Retention, Freigabe-Button in Konventix, Placement.
+
+Messwerte, die der PoC liefern soll:
+
+* Dauer Delta-Update, Snapshot-Erzeugung, Klon pro Server, bis Fleet wieder vollständig `Ready`
+* Verhalten laufender Matches beim Rollout
+* Verhalten eines aktuellen Clients bei Server mit altem Build (Simulation über steamcmd `download\_depot` mit älterer Manifest-ID)
+
+## 15\. Teststrategie
+
+* **envtest** für alle Reconciler.
+* **Table-Tests** für den Lease-Zustandsautomaten: Idempotenz, TTL-Ablauf, Renew, Doppelvergabe, Neustart während `Allocating`.
+* **Fake-Client** für Agones-Allocation und Ceph-Snapshots in Unit-Tests.
+* **Fake Steam API** (HTTP-Testserver) für den Token-Pool: Erzeugen, Ablauf, Reset, Löschen, Fehlerantworten.
+* **Table-Tests für die Token-Zuweisung:** parallele Claims, Freigabe bei GameServer-Löschung, nie zwei Server mit demselben Token.
+* **E2E auf kind** mit installiertem Agones. Ceph wird in kind durch einen CSI-Treiber mit Snapshot-Support ersetzt (z. B. csi-hostpath), echte Ceph-Tests im Dev-Namespace des RKE2-Clusters.
+* `make test` ist Pflicht vor jedem Commit. Der Agent meldet erst Erfolg, wenn die Tests grün sind.
+
+## 16\. Harte Regeln für den Agenten (Basis für CLAUDE.md)
+
+1. Spec zuerst: Änderungen an CRDs oder API erst in diesem Dokument bzw. der OpenAPI-Spec, dann Code.
+2. Nach Änderungen an API-Typen immer `make manifests generate`. Generierte Dateien nie von Hand ändern.
+3. Reconcile ist idempotent. Zweimal hintereinander ausgeführt ergibt keinen Unterschied.
+4. Kein Zustand im Speicher. Alles, was überleben muss, steht im CR-Status.
+5. Status nur über die Status-Subresource, Konflikte per Patch oder Retry behandeln.
+6. Warten per `RequeueAfter`, nie per `sleep`. TTL über `status.expiresAt`, nie über Timer.
+7. Aufräumen über Finalizer, Kind-Ressourcen mit OwnerReferences.
+8. RBAC-Marker minimal halten.
+9. Agones- und kubebuilder-API nach der gepinnten Version und den mitgelieferten CRD-YAMLs nutzen, nicht aus dem Gedächtnis.
+10. Keine Credentials in Logs, Events oder Status-Feldern.
+11. Nur gegen kind oder den Dev-Namespace arbeiten.
+12. Der Steam-Web-API-Key verlässt nie den Controller. GSLTs nie in Logs, Status oder Events.
+
+## 17\. Review-Checkliste (manuell)
+
+* \[ ] Läuft der Reconciler zweimal ohne Nebenwirkung?
+* \[ ] Räumt der Finalizer den GameServer und das Secret auf?
+* \[ ] Übersteht eine Allokation einen Controller-Neustart ohne Doppelvergabe?
+* \[ ] Ist Leader-Election aktiv?
+* \[ ] Sind RBAC-Rechte minimal?
+* \[ ] Erscheinen Credentials irgendwo in Logs oder Events?
+* \[ ] Kann ein GSLT zwei laufenden GameServern gleichzeitig zugeordnet werden?
+* \[ ] Werden Webhooks nach einem Fehler erneut zugestellt (`notifiedPhase`)?
+* \[ ] Stimmen OpenAPI-Spec und Implementierung überein (Contract-Test)?
+
+## 18\. Entscheidungen
+
+|Entscheidung|Begründung|
+|-|-|
+|Agones als Basis|GameServer-/Fleet-CRDs und Allocation-API als saubere Schnittstelle für spätere Erweiterung, auch wenn für LAN-Größe überdimensioniert|
+|Eigener Dienst Spawnpoint statt direktem Agones-Zugriff aus Konventix|Konventix soll einen Provider bedienen wie bei einem Hyperscaler. Agones bleibt austauschbares Detail|
+|Name Spawnpoint|Beschreibt die Aufgabe, enthält weder Agones noch CS2|
+|Go und kubebuilder|Agones ist in Go geschrieben (Clientset, SDK), Standard-Tooling für Controller|
+|CRDs statt reiner API mit Labels|Reconciliation, TTL-GC und Debugbarkeit über `kubectl`. Günstigere Label-Variante bleibt Rückfalloption|
+|Lease-Semantik|Passt für Agones und Pelican, hängende Server räumt Spawnpoint auf|
+|Keine Mandantenfähigkeit|Nur SXLAN-intern|
+|Updater im PoC|Größtes technisches Risiko, muss früh bewiesen werden|
+|GSLTs per Steam Web API|Ein Key statt manuell gepflegter Tokens. Pool mit Wiederverwendung, weil die Server Einweg sind und Valve höchstens 1000 Accounts pro Konto erlaubt|
+|`SteamServerAccount` als CRD|Saubere Phasen und Reconciliation statt Secrets mit Labels|
+|Webhook-Zustellung über `status.notifiedPhase`|Controller-Muster statt eigener Outbox, keine Datenbank nötig|
+
+## 19\. Offene Punkte
+
+1. **Klon-Mechanismus:** Wie erzeugt der bestehende PoC die Ceph-Klone pro Server? Bestätigen, dass generic ephemeral volumes mit `dataSource` auf einen VolumeSnapshot im Agones-Fleet funktionieren (M1).
+2. **API-Gruppe/Domain:** `spawnpoint.sxcs.de` oder andere Domain.
+3. **RCON-Passwort pro Server:** Die Server werden vorab gestartet, das Passwort muss also beim Pod-Start feststehen. Optionen:
+
+   * PoC: initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, `pre.sh` exportiert es als `CS2\_RCONPW`, der Sidecar setzt es per Agones-SDK als Annotation am GameServer.
+   * Später: Sidecar meldet es über einen internen Spawnpoint-Endpunkt (authentifiziert per projiziertem ServiceAccount-Token), der Controller legt das Secret an.
+4. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen, den Pool vor dem Event ausreichend groß anlegen und prüfen, ob reine LAN-Server ohne GSLT laufen können.
+5. **Erreichbarkeit:** Ist die von Agones gemeldete Adresse (Node-IP plus hostPort) aus dem Spieler-LAN und aus dem TMT2-Pod erreichbar, oder braucht TMT2 die Pod-IP?
+6. **Update beim Containerstart:** Lässt sich das steamcmd-Update im Image abschalten, damit der Start aus dem Klon schnell bleibt?
+7. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
+8. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
+9. **Versionen:** Agones-, ceph-csi- und Snapshot-Controller-Version im Cluster, VolumeSnapshotClass.
+10. **Repo-Ort:** z. B. gitlab.sxcs.de, CI-Runner mit kind.
+11. **Konventix im oder außerhalb des Clusters:** beeinflusst Netzwerkpfade für API und Webhooks.
+12. **Steam-Konto:** Vereinskonto festlegen (nicht eingeschränkt, Telefonnummer, CS2 in der Bibliothek), Web-API-Key erzeugen und in Vault ablegen.
+
