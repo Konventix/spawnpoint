@@ -1,0 +1,226 @@
+openapi: 3.0.3
+info:
+  title: Spawnpoint internal API
+  version: 0.1.0
+  description: |
+    Cluster-internal endpoints of the Spawnpoint API role, called by pods in the game server
+    namespace (`cs2`). Not exposed via the ingress; a NetworkPolicy only admits traffic from the
+    game server namespace. See `Spawnpoint_SPEC.md` §7 (internal endpoints), §6.5 and §9.
+
+    ## Authentication
+
+    `Authorization: Bearer <token>` with a projected ServiceAccount token of the calling pod
+    (`serviceAccountToken` volume projection, audience `spawnpoint-internal`, short expiry).
+    Spawnpoint verifies it with a Kubernetes `TokenReview` for that audience and requires:
+
+    * the ServiceAccount configured for game server pods in namespace `cs2`,
+    * a pod-bound token (`authentication.kubernetes.io/pod-name` and `pod-uid` in the user's
+      extra info), whose pod still exists with that uid and belongs to a GameServer
+      (Agones names the pod like the GameServer).
+
+    Tokens of other ServiceAccounts, unbound tokens and tokens for other audiences are rejected.
+
+    ## Secrets
+
+    The response contains a Game Server Login Token (GSLT). It is a secret: responses carry
+    `Cache-Control: no-store`, and neither the API nor its middleware logs the response body of
+    this endpoint. GSLTs never appear in logs, status fields or events.
+  contact:
+    name: SXLAN
+servers:
+  - url: /
+tags:
+  - name: tokens
+    description: Steam game server login tokens for game server pods.
+security:
+  - serviceAccountToken: []
+
+paths:
+  /internal/v1/tokens/claim:
+    post:
+      tags: [tokens]
+      operationId: claimToken
+      summary: Claim the GSLT for the calling game server
+      description: |
+        Assigns a free Steam server account to the game server and returns its token. Called by the
+        `token-claim` initContainer before CS2 starts.
+
+        The game server name is taken from the request body (the initContainer reads its pod name
+        via the Downward API, `metadata.name`), and must equal the pod name bound to the
+        ServiceAccount token. A mismatch is rejected with `403`, so a pod can only claim for
+        itself.
+
+        Idempotent per game server: repeated claims for the same game server (initContainer
+        retries, pod restarts) return the same account and token with `200`. The account stays
+        assigned until the GameServer is deleted.
+
+        If no free account exists and none can be created (pool empty, Steam unreachable),
+        Spawnpoint answers `503` with `Retry-After`; the initContainer retries and the server does
+        not start without a token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimRequest'
+      responses:
+        '200':
+          description: The token assigned to this game server (first or repeated claim).
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    serviceAccountToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Projected Kubernetes ServiceAccount token (audience `spawnpoint-internal`), verified via TokenReview.
+
+  responses:
+    BadRequest:
+      description: Malformed request body.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: gameServer is required
+    Unauthorized:
+      description: Missing token, or the TokenReview did not authenticate it for audience `spawnpoint-internal`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+    Forbidden:
+      description: |
+        Authenticated, but not allowed: wrong ServiceAccount, token not bound to a pod, or
+        `gameServer` differs from the bound pod (type `.../game-server-mismatch`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://spawnpoint.sxcs.de/problems/game-server-mismatch
+            title: Game server does not match token
+            status: 403
+            detail: token is bound to pod cs2-competitive-abcde-xyz12
+    NotFound:
+      description: No GameServer with this name exists in the game server namespace.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+    ServiceUnavailable:
+      description: No free Steam server account available right now (type `.../token-pool-exhausted`), or a dependency is unreachable. Retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          description: Seconds after which the claim may be retried.
+          schema:
+            type: integer
+            minimum: 0
+          example: 10
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://spawnpoint.sxcs.de/problems/token-pool-exhausted
+            title: No free Steam server account
+            status: 503
+
+  schemas:
+    GameServerName:
+      type: string
+      description: Name of the Agones GameServer (equals its pod name).
+      minLength: 1
+      maxLength: 253
+      pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+      example: cs2-competitive-abcde-xyz12
+
+    ClaimRequest:
+      type: object
+      required: [gameServer]
+      additionalProperties: false
+      properties:
+        gameServer:
+          $ref: '#/components/schemas/GameServerName'
+      example:
+        gameServer: cs2-competitive-abcde-xyz12
+
+    ClaimResponse:
+      type: object
+      required: [gameServer, account, appId, token]
+      properties:
+        gameServer:
+          $ref: '#/components/schemas/GameServerName'
+        account:
+          type: string
+          description: Name of the assigned SteamServerAccount.
+          example: gslt-730-0007
+        appId:
+          type: integer
+          format: int32
+          description: Steam app id the token is valid for.
+          example: 730
+        token:
+          type: string
+          format: password
+          minLength: 1
+          description: The GSLT (`SRCDS_TOKEN`). Secret; never log it.
+          x-spawnpoint-secret: true
+      example:
+        gameServer: cs2-competitive-abcde-xyz12
+        account: gslt-730-0007
+        appId: 730
+        token: 0123456789ABCDEF0123456789ABCDEF
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
