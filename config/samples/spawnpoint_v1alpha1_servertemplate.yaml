@@ -4,6 +4,15 @@ metadata:
   labels:
     app.kubernetes.io/name: spawnpoint
     app.kubernetes.io/managed-by: kustomize
-  name: servertemplate-sample
+  name: cs2-competitive
 spec:
-  # TODO(user): Add fields here
+  game: cs2
+  buildPolicy: auto
+  bufferSize: 2
+  defaultTTLSeconds: 7200
+  maxTTLSeconds: 21600
+  resources:
+    cpu: "2"
+    memory: 4Gi
+  env:
+    CS2_SERVER_HIBERNATE: "0"

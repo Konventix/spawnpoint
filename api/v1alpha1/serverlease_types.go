@@ -21,38 +21,151 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+// LeasePhase summarises where a ServerLease is in its lifecycle. Code decides on conditions and
+// fields, not on the phase.
+// +kubebuilder:validation:Enum=Pending;Allocating;Ready;Released;Expired;Failed
+type LeasePhase string
 
-// ServerLeaseSpec defines the desired state of ServerLease
-type ServerLeaseSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+const (
+	// LeasePhasePending is a new lease that has not started allocating yet.
+	LeasePhasePending LeasePhase = "Pending"
+	// LeasePhaseAllocating is trying to allocate a GameServer from the template's Fleet.
+	LeasePhaseAllocating LeasePhase = "Allocating"
+	// LeasePhaseReady has an allocated GameServer, endpoint and credentials.
+	LeasePhaseReady LeasePhase = "Ready"
+	// LeasePhaseReleased was deleted by the consumer; its GameServer is gone.
+	LeasePhaseReleased LeasePhase = "Released"
+	// LeasePhaseExpired ran past status.expiresAt; its GameServer is gone.
+	LeasePhaseExpired LeasePhase = "Expired"
+	// LeasePhaseFailed got no GameServer within spec.allocationDeadlineSeconds.
+	LeasePhaseFailed LeasePhase = "Failed"
+)
 
-	// foo is an example field of ServerLease. Edit serverlease_types.go to remove/update
+// Condition types set on a ServerLease.
+const (
+	// ServerLeaseConditionAllocated is True once a GameServer is allocated to the lease.
+	ServerLeaseConditionAllocated = "Allocated"
+	// ServerLeaseConditionReady is True once endpoint and credentials Secret are in place.
+	ServerLeaseConditionReady = "Ready"
+)
+
+// LeaseEndpoint is the player-facing address of a leased server.
+type LeaseEndpoint struct {
+	// host is the IP of the GameServer's own LoadBalancer Service (MetalLB pool "gameserver"),
+	// not the node IP from GameServer.status.address.
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Host string `json:"host"`
+
+	// port is the game port (UDP) and RCON port (TCP).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +required
+	Port int32 `json:"port"`
+
+	// tvPort is the CSTV port (UDP).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	TVPort int32 `json:"tvPort,omitempty"`
+}
+
+// LabelValue is a Kubernetes label value. It is a named type so that the schema can bound its
+// length (CEL over unbounded map values exceeds the cost budget).
+// +kubebuilder:validation:MaxLength=63
+// +kubebuilder:validation:Pattern=`^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$`
+type LabelValue string
+
+// ServerLeaseSpec defines the desired state of ServerLease.
+// +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels are immutable"
+type ServerLeaseSpec struct {
+	// templateRef is the name of the ServerTemplate (same namespace) to allocate from. Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="templateRef is immutable"
+	// +required
+	TemplateRef string `json:"templateRef"`
+
+	// idempotencyKey is the Idempotency-Key of the REST request that created the lease. The lease
+	// name is derived from it (see LeaseNameForIdempotencyKey). Printable ASCII. Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[ -~]+$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="idempotencyKey is immutable"
+	// +required
+	IdempotencyKey string `json:"idempotencyKey"`
+
+	// ttlSeconds is the lease lifetime, counted from status.allocatedAt. Renew raises it (it can
+	// never shrink) and the reconciler recomputes status.expiresAt. The REST API fills in the
+	// template's defaultTTLSeconds when a request names none. The template's maxTTLSeconds is
+	// enforced by the REST API and the reconciler, not by this schema (CEL cannot read the
+	// ServerTemplate).
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=604800
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="ttlSeconds can only be increased"
+	// +required
+	TTLSeconds int32 `json:"ttlSeconds"`
+
+	// allocationDeadlineSeconds is how long the lease may wait for a free server before it goes
+	// Failed.
+	// +kubebuilder:validation:Minimum=10
+	// +kubebuilder:validation:Maximum=3600
+	// +kubebuilder:default=300
+	// +optional
+	AllocationDeadlineSeconds *int32 `json:"allocationDeadlineSeconds,omitempty"`
+
+	// labels are copied onto the allocated GameServer. Keys and values must be valid Kubernetes
+	// label keys and values. Keys under spawnpoint.sxcs.de, agones.dev, kubernetes.io and k8s.io
+	// are reserved. At most 32 entries. Immutable.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k.size() <= 317 && k.indexOf('/') <= 253 && k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$'))",message="labels keys must be valid Kubernetes label keys"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.matches('^([^/]*[.])?(spawnpoint[.]sxcs[.]de|agones[.]dev|kubernetes[.]io|k8s[.]io)/'))",message="labels keys must not use the reserved prefixes spawnpoint.sxcs.de, agones.dev, kubernetes.io or k8s.io"
+	// +optional
+	Labels map[string]LabelValue `json:"labels,omitempty"`
 }
 
 // ServerLeaseStatus defines the observed state of ServerLease.
 type ServerLeaseStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// phase summarises the lease lifecycle.
+	// +optional
+	Phase LeasePhase `json:"phase,omitempty"`
 
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
+	// gameServerName is the Agones GameServer allocated to this lease.
+	// +optional
+	GameServerName string `json:"gameServerName,omitempty"`
 
-	// conditions represent the current state of the ServerLease resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
+	// build is the GameBuild the allocated GameServer runs.
+	// +optional
+	Build string `json:"build,omitempty"`
+
+	// endpoint is where players and TMT2 reach the server.
+	// +optional
+	Endpoint *LeaseEndpoint `json:"endpoint,omitempty"`
+
+	// credentialsRef is the name of the Secret (same namespace) holding the server's RCON and
+	// server passwords. Credentials are never in the status itself.
+	// +optional
+	CredentialsRef string `json:"credentialsRef,omitempty"`
+
+	// allocatedAt is when the GameServer was allocated.
+	// +optional
+	AllocatedAt *metav1.Time `json:"allocatedAt,omitempty"`
+
+	// expiresAt is when the lease expires (allocatedAt plus spec.ttlSeconds, recomputed on renew).
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// notifiedPhase is the last phase delivered to Konventix by webhook with a 2xx answer. While
+	// it differs from phase the reconciler keeps retrying the webhook.
+	// +optional
+	NotifiedPhase LeasePhase `json:"notifiedPhase,omitempty"`
+
+	// observedGeneration is the metadata.generation the status was computed from.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// conditions represent the current state of the ServerLease. Known types: Allocated, Ready.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,8 +174,17 @@ type ServerLeaseStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=sl
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Template",type=string,JSONPath=`.spec.templateRef`
+// +kubebuilder:printcolumn:name="GameServer",type=string,JSONPath=`.status.gameServerName`
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.endpoint.host`
+// +kubebuilder:printcolumn:name="Build",type=string,JSONPath=`.status.build`,priority=1
+// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=`.status.expiresAt`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="ServerLease name must be at most 63 characters (used as label value on the GameServer)"
 
-// ServerLease is the Schema for the serverleases API
+// ServerLease is one server assigned to a consumer (e.g. a match) for a limited time.
 type ServerLease struct {
 	metav1.TypeMeta `json:",inline"`
 
