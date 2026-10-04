@@ -1,0 +1,113 @@
+# Pipeline: lint and test on every MR and on main; build the image on every MR (proves the
+# Dockerfile) and publish it from main as an immutable sha- tag. e2e on kind is manual for now.
+#
+# All images are pinned to exact versions, like the other sxcs.de repos: a floating tag would let an
+# upstream release break the pipeline without a commit here. Upgrades are a deliberate MR.
+
+stages:
+  - lint
+  - test
+  - build
+  - e2e
+
+variables:
+  # go.mod pins the toolchain (go1.26.8); this image already is that version, so nothing is fetched.
+  GO_IMAGE: golang:1.26.8-bookworm
+  DOCKER_IMAGE: docker:29.1.4-cli
+  DIND_IMAGE: docker:29.1.4-dind
+  # GitLab only caches paths under the project directory.
+  GOPATH: $CI_PROJECT_DIR/.go
+  GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+  GOFLAGS: -buildvcs=false
+  # Immutable tags only: a push to main is found by its sha.
+  IMAGE_SHA_TAG: sha-$CI_COMMIT_SHORT_SHA
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+default:
+  image: $GO_IMAGE
+  interruptible: true
+
+.go-cache:
+  cache:
+    key:
+      prefix: go
+      files: [go.sum, Makefile]
+    paths:
+      - .go/pkg/mod/
+      - .cache/go-build/
+      - bin/
+
+# dind's TLS certificates are not shared with the job container on these runners, so the daemon is
+# reached without TLS over the job's private network (same setup as konventix/konventix).
+.dind:
+  services:
+    - name: $DIND_IMAGE
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+
+lint:
+  stage: lint
+  extends: .go-cache
+  script:
+    - make lint
+
+test:
+  stage: test
+  extends: .go-cache
+  script:
+    - make test
+    # Generated files must be committed: fail if manifests/generate changed anything.
+    - git diff --exit-code -- config/ api/ || { echo "run 'make manifests generate' and commit the result"; exit 1; }
+    - go tool cover -func=cover.out | tail -1
+  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
+  artifacts:
+    when: always
+    paths: [cover.out]
+    expire_in: 1 week
+
+build:image:
+  stage: build
+  extends: .dind
+  image: $DOCKER_IMAGE
+  needs: []
+  script:
+    - docker build --pull -t "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG" .
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+        docker push "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG"
+      fi
+
+# kind inside dind needs a privileged VM runner; the LXC runners (ct-*) cannot nest it reliably.
+# KIND_API_SERVER_HOST makes hack/kind-up.sh expose the API server on the dind service hostname.
+# Manual until the first green run on this runner; then it becomes a required MR job.
+e2e:
+  stage: e2e
+  extends: [.go-cache, .dind]
+  tags: [vm-gitlab-runner-3-alpha]
+  needs: [test]
+  variables:
+    KIND_API_SERVER_HOST: docker
+    KUBECTL_VERSION: v1.35.7
+    HELM_VERSION: v3.19.0
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends docker.io >/dev/null
+    - curl -sSLf "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
+    - curl -sSLfo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" && chmod +x /usr/local/bin/kubectl
+  script:
+    - make kind-up kind-smoke
+    - make test-e2e
+  after_script:
+    - make kind-down || true
+  rules:
+    - when: manual
+      allow_failure: true

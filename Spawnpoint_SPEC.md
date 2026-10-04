@@ -1,6 +1,6 @@
 # Spawnpoint: Projektumfang und Spezifikation
 
-Status: Entwurf, Stand 04.10.2026
+Status: Entwurf, Stand 04.10.2026 (Prototyp-Befunde eingearbeitet)
 Zweck dieses Dokuments: Einstieg für eine Code-Session (Agentic Coding). Enthält Kontext, Architektur, CRDs, API, Updater, Meilensteine, Teststrategie, harte Regeln für den Agenten und offene Punkte.
 
 \---
@@ -121,7 +121,7 @@ spec:
   bufferSize: 2              # Anzahl Ready-Server im Fleet
   defaultTTLSeconds: 7200
   maxTTLSeconds: 21600
-  cpuClass: fast             # wird zu nodeSelector spawnpoint.sxcs.de/cpu-class
+  cpuClass: fast             # optional, zusätzlicher nodeSelector spawnpoint.sxcs.de/cpu-class (siehe Abschnitt 10)
   resources:                 # Guaranteed QoS, ganze CPUs
     cpu: "2"
     memory: 4Gi
@@ -157,10 +157,10 @@ status:
   phase: Ready                    # Pending | Allocating | Ready | Released | Expired | Failed
   gameServerName: cs2-competitive-abcde-xyz12
   build: cs2-12345678
-  endpoint:
-    host: 10.94.107.13
-    port: 7123
-    tvPort: 7124
+  endpoint:                       # aus der Server-Service-IP (MetalLB), siehe 6.2
+    host: 10.99.142.111
+    port: 27015
+    tvPort: 27020
   credentialsRef: lease-3f9a1c2b7d4e5f60-credentials   # Secret
   allocatedAt: "2026-10-04T18:00:00Z"
   expiresAt: "2026-10-04T20:00:00Z"
@@ -231,7 +231,7 @@ Das Token selbst steht nur im referenzierten Secret, nie im Status.
 
 1. Neues Lease: Finalizer setzen, Phase `Pending`.
 2. `Allocating`: `GameServerAllocation` gegen den Fleet des Templates (Selector auf `agones.dev/fleet`, `gameServerState: Ready`), dabei Labels setzen: `spawnpoint.sxcs.de/lease=<lease>` plus `spec.labels`.
-3. Erfolg: Endpoint aus dem GameServer-Status übernehmen, Credentials-Secret für das Lease anlegen (Inhalt aus den Server-Credentials, siehe Abschnitt 9), `expiresAt` setzen, Phase `Ready`, Event `lease.ready`.
+3. Erfolg: Endpoint aus der Service-IP des GameServers übernehmen (nicht aus `status.address`, siehe 6.2), Credentials-Secret für das Lease anlegen (Inhalt aus den Server-Credentials, siehe Abschnitt 9), `expiresAt` setzen, Phase `Ready`, Event `lease.ready`.
 4. Kein Server frei: mit Backoff erneut versuchen, bis `allocationDeadlineSeconds` erreicht ist, dann `Failed`, Event `lease.failed`.
 5. TTL: `RequeueAfter` bis `expiresAt`. Bei Ablauf GameServer löschen, Phase `Expired`, Event `lease.expired`.
 6. Löschen des Leases (Release): Finalizer löscht den GameServer und das Credentials-Secret, Phase `Released`, Event `lease.released`.
@@ -251,8 +251,11 @@ Invarianten:
 * Setzt im Pod-Template das Volume für die Spieldateien als generic ephemeral volume mit `dataSource` auf den `VolumeSnapshot` des aktiven Builds (siehe Abschnitt 8, offen bis Meilenstein 1 bestätigt).
 * `buildPolicy: auto`: Wechselt `status.activeBuild` auf den neuesten `Verified`-Build und patcht den Fleet.
 * `buildPolicy: manual`: Wechsel erst nach `POST /v1/builds/{name}/promote`.
-* Setzt Ports: `27015` als `TCPUDP` (Game), CSTV als zusätzlichen UDP-Port, `portPolicy: Dynamic`.
-* Setzt `nodeSelector` nach `cpuClass`, Requests gleich Limits (Guaranteed QoS).
+* Netzwerk: keine `hostPort`s (`ports: []` im GameServer-Spec). Jeder GameServer bekommt einen eigenen `Service` vom Typ `LoadBalancer` aus dem MetalLB-Pool `gameserver` (Annotation `metallb.io/address-pool: gameserver`, `externalTrafficPolicy: Local`, Selector `agones.dev/gameserver=<name>`). Ports immer fest: `27015/UDP` (Game), `27015/TCP` (RCON), `27020/UDP` (CSTV). Die Service-IP geht per `+net_public_adr` an CS2 und als Annotation `agones.dev/sdk-public-address` an den GameServer.
+* Die Services legt der Controller an (Watch auf GameServer des Fleets, OwnerReference auf den GameServer), nicht der Pod selbst. Damit braucht der Pod kein RBAC auf Services. Der Prototyp nutzt dafür noch einen initContainer mit `kubectl`.
+* Die Poolgröße (derzeit 41 Adressen, 10.99.142.110–150) begrenzt die Zahl gleichzeitiger Server. Bleibt ein Service ohne IP, setzt der Template-Reconciler eine Condition `PoolExhausted`.
+* `status.address` des GameServers ist die Node-IP und für Spieler unbrauchbar. Maßgeblich ist die Service-IP.
+* Setzt `nodeSelector` `sxcs.de/workload: gameserver` und die passende Toleration (Taint `sxcs.de/workload=gameserver:NoSchedule`), zusätzlich nach `cpuClass`, falls gesetzt. Requests gleich Limits (Guaranteed QoS).
 
 ### 6.3 Build-Controller
 
@@ -354,7 +357,9 @@ Credentials sind nie Teil eines Events.
 * Ein dauerhaftes **Basis-PVC** (RBD, RWO) enthält die CS2-Spieldateien. Nur der Build-Job schreibt darauf, inkrementell per steamcmd (nur Delta-Downloads).
 * Pro verifiziertem Build ein **VolumeSnapshot** `cs2-<buildid>`.
 * Server klonen immer von einem Snapshot des Basis-PVC, nie von einem Klon. Damit bleibt die Clone-Tiefe bei eins (ceph-csi hat Clone-Depth-Limits, ab denen geflattened wird).
-* Klon pro Server: generic ephemeral volume im Pod-Template mit `dataSource` auf den Snapshot. Agones kennt keine `volumeClaimTemplates` pro GameServer, daher ist das der vorgesehene Weg. **Muss in Meilenstein 1 bestätigt werden.**
+* Klon pro Server: generic ephemeral volume im Pod-Template mit `dataSource` auf den Snapshot. Agones kennt keine `volumeClaimTemplates` pro GameServer, daher ist das der vorgesehene Weg. **Im Prototyp bestätigt (04.10.2026):** Fleet `cs2` im Namespace `cs2`, Klon-PVC sofort gebunden, rund 25 s vom Anlegen des GameServers bis `Ready` (davon der Großteil CS2-Start).
+* Cluster-Bestand: Basis-PVC auf StorageClass `ceph-rbd-retain`, Klone auf `ceph-rbd`, VolumeSnapshotClass `csi-rbd-snap` (`deletionPolicy: Delete`). ceph-csi-rbd 3.17.1, Snapshot-Controller v8.5.
+* Vor automatischer Retention prüfen, wie sich ceph-csi beim Löschen eines Snapshots verhält, von dem noch laufende Klone abstammen.
 * Demos und Logs nicht in den Klon schreiben (separates Volume oder S3-Upload im `post.sh`).
 * Retention (später): alte Snapshots löschen, wenn kein GameServer mehr darauf verweist, die letzten zwei oder drei behalten.
 
@@ -371,7 +376,9 @@ Pod-Template (vom Template-Reconciler erzeugt):
 * Volume `cs2-data` (ephemeral, Klon des aktiven Snapshots) auf `/home/steam/cs2-dedicated`.
 * Env u. a.: `CS2\_SERVER\_HIBERNATE=0`, `CS2\_RCONPW`. `SRCDS\_TOKEN` steht nicht im Template, sondern kommt aus dem initContainer.
 * initContainer `token-claim`: ruft `POST /internal/v1/tokens/claim` auf und schreibt das GSLT in ein gemeinsames `emptyDir`. `pre.sh` exportiert es als `SRCDS\_TOKEN`. Schlägt der Claim fehl, bleibt der Pod im Init-Zustand und versucht es erneut. Kein Server startet ohne Token.
-* Das automatische Steam-Update beim Containerstart soll entfallen oder nur noch No-op sein, weil der Klon bereits aktuell ist (prüfen, ob das Image einen Schalter dafür hat, sonst per `pre.sh` bzw. eigenem Entrypoint lösen).
+* Das automatische Steam-Update beim Containerstart entfällt: Der Prototyp mountet einen angepassten `entry.sh` (ConfigMap) mit dem Schalter `CS2\_SKIP\_UPDATE=1`, der den steamcmd-Aufruf überspringt.
+* Alle Images mit festem Tag oder Digest, nie `:latest` (der Prototyp nutzt noch `joedwards32/cs2:latest` und `curlimages/curl:latest`).
+* Ready-Signal: Der Prototyp-Shim meldet `Ready`, sobald TCP 27015 Verbindungen annimmt. Der Sidecar (M9) prüft stattdessen per RCON-Login und `status`, dass die Map geladen ist.
 
 Sidecar:
 
@@ -385,7 +392,8 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 
 * kubelet `cpu-manager-policy=static` mit `full-pcpus-only=true`, auf Dual-Socket-Nodes `topology-manager-policy=single-numa-node`.
 * Guaranteed QoS, ganzzahlige CPU-Requests gleich Limits, keine Bruchteil-Limits (CFS-Throttling verursacht Tick-Jitter).
-* Node-Label `spawnpoint.sxcs.de/cpu-class`:
+* Ist-Stand: ein dedizierter Node `rke2-agent-gs-1` (VM auf pve-node-107-13, CPU-Typ `host`, 14 vCPU, 12,5 CPU allokierbar, ca. 23 GiB), Label `sxcs.de/workload=gameserver`, Taint `sxcs.de/workload=gameserver:NoSchedule`. Bei 2 CPU pro Server passen dort etwa 6 Server. Die Prototyp-Pods laufen noch `Burstable` (1 CPU Request, kein CPU-Limit), cpu-manager `static` ist noch nicht aktiv.
+* Später, bei mehreren Node-Klassen, zusätzliches Node-Label `spawnpoint.sxcs.de/cpu-class`:
 
   * `fast`: Ryzen 7 3800X (pve-node-107-13)
   * `standard`: Xeon E5-2650 v2
@@ -409,7 +417,7 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 * Credentials nur über `/credentials`, jeder Abruf wird geloggt.
 * Steam-Web-API-Key nur in Vault und nur im Controller. Pods sehen ausschließlich ihr eigenes GSLT.
 * Eigenes Steam-Konto des Vereins, nicht persönlich: nicht eingeschränkt, Telefonnummer hinterlegt, CS2 in der Bibliothek. Wird ein Server-Account gebannt, kann der Spielzugang des Kontos eingeschränkt werden, deshalb die Trennung vom persönlichen Konto.
-* NetworkPolicies: TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Ingress auf die Spawnpoint-API nur aus dem Konventix-Netz.
+* NetworkPolicies (im Namespace `cs2` gibt es derzeit keine; TMT2 läuft im selben Namespace): TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Ingress auf die Spawnpoint-API nur aus dem Konventix-Netz.
 * RBAC des Controllers minimal (eigene CRDs, Agones-Ressourcen, Jobs, VolumeSnapshots, PVCs und Secrets im eigenen Namespace).
 * Agentic Coding: Agent arbeitet gegen kind oder einen Dev-Namespace mit eng begrenztem kubeconfig, nie gegen den produktiven Cluster.
 
@@ -435,7 +443,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |#|Inhalt|Ergebnis|
 |-|-|-|
 |M0|Repo, `kubebuilder init`, CI mit `make test`, kind-Setup mit Agones, CLAUDE.md|Grüne Pipeline mit leerem Projekt|
-|M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer|
+|M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer. **Erledigt im Prototyp** (`../prototype/`), ca. 25 s bis `Ready`|
 |M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt|
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
 |M4|Verifikation per Test-GameServer|`Verified`/`Failed` zuverlässig|
@@ -511,19 +519,28 @@ Messwerte, die der PoC liefern soll:
 
 ## 19\. Offene Punkte
 
-1. **Klon-Mechanismus:** Wie erzeugt der bestehende PoC die Ceph-Klone pro Server? Bestätigen, dass generic ephemeral volumes mit `dataSource` auf einen VolumeSnapshot im Agones-Fleet funktionieren (M1).
-2. **API-Gruppe/Domain:** `spawnpoint.sxcs.de` oder andere Domain.
-3. **RCON-Passwort pro Server:** Die Server werden vorab gestartet, das Passwort muss also beim Pod-Start feststehen. Optionen:
+Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
+
+* ~~Klon-Mechanismus~~: generic ephemeral volume mit `dataSource` auf VolumeSnapshot funktioniert im Agones-Fleet (Abschnitt 8).
+* ~~API-Gruppe/Domain~~: `spawnpoint.sxcs.de`, Go-Modul `gitlab.sxcs.de/spawnpoint/spawnpoint`.
+* ~~Erreichbarkeit~~: kein hostPort, ein MetalLB-`LoadBalancer`-Service pro GameServer aus dem Pool `gameserver` (10.99.142.110–150, nur von `rke2-agent-gs-1` über `eth3` angekündigt). Erreichbar aus dem Spieler-LAN (10/8). TMT2 läuft im Namespace `cs2` und erreicht die Server über dieselbe IP (Abschnitt 6.2).
+* ~~Update beim Containerstart~~: `CS2\_SKIP\_UPDATE=1` über angepassten `entry.sh` (Abschnitt 9).
+* ~~Versionen~~: Kubernetes 1.35.7 (RKE2), Agones 1.61.0 (Allocator-Service und Ping nicht installiert, Allokation nur über die Kubernetes-API), ceph-csi-rbd 3.17.1, Snapshot-Controller v8.5, MetalLB 0.16.1, VolumeSnapshotClass `csi-rbd-snap`.
+* ~~Repo-Ort~~: `gitlab.sxcs.de/Spawnpoint/Spawnpoint`.
+
+Offen:
+
+1. **RCON-Passwort pro Server:** Der Prototyp nutzt ein gemeinsames Secret `cs2-rcon` für alle Server. Die Server werden vorab gestartet, das Passwort muss also beim Pod-Start feststehen. Optionen:
 
    * PoC: initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, `pre.sh` exportiert es als `CS2\_RCONPW`, der Sidecar setzt es per Agones-SDK als Annotation am GameServer.
    * Später: Sidecar meldet es über einen internen Spawnpoint-Endpunkt (authentifiziert per projiziertem ServiceAccount-Token), der Controller legt das Secret an.
-4. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen, den Pool vor dem Event ausreichend groß anlegen und prüfen, ob reine LAN-Server ohne GSLT laufen können.
-5. **Erreichbarkeit:** Ist die von Agones gemeldete Adresse (Node-IP plus hostPort) aus dem Spieler-LAN und aus dem TMT2-Pod erreichbar, oder braucht TMT2 die Pod-IP?
-6. **Update beim Containerstart:** Lässt sich das steamcmd-Update im Image abschalten, damit der Start aus dem Klon schnell bleibt?
-7. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
-8. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
-9. **Versionen:** Agones-, ceph-csi- und Snapshot-Controller-Version im Cluster, VolumeSnapshotClass.
-10. **Repo-Ort:** z. B. gitlab.sxcs.de, CI-Runner mit kind.
-11. **Konventix im oder außerhalb des Clusters:** beeinflusst Netzwerkpfade für API und Webhooks.
-12. **Steam-Konto:** Vereinskonto festlegen (nicht eingeschränkt, Telefonnummer, CS2 in der Bibliothek), Web-API-Key erzeugen und in Vault ablegen.
-
+2. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen und den Pool vor dem Event ausreichend groß anlegen. Beobachtung: Ohne GSLT startet der Prototyp-Server, verbindet sich mit Steam und aktiviert VAC („No Steam account token was specified“). Zu prüfen, ob Clients ohne GSLT verbinden können und ob der Server in der Serverliste fehlt.
+3. **CSTV-Port:** CS2 startet mit `+tv\_port 27020`, der Prototyp-Service gibt aber nur 27015 frei.
+4. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
+5. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
+6. **Konventix im oder außerhalb des Clusters:** beeinflusst Netzwerkpfade für API und Webhooks.
+7. **Steam-Konto:** Vereinskonto festlegen (nicht eingeschränkt, Telefonnummer, CS2 in der Bibliothek), Web-API-Key erzeugen und in Vault ablegen.
+8. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
+9. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention).
+10. **Delta-Update-Dauer:** Bisher nur die Erstinstallation gemessen (Updater-Job 16 min).
+11. **Aufräumen im Cluster:** Secret `allocator-client.default` im Namespace `cs2` stammt vom deaktivierten Allocator und wird nicht gebraucht.

@@ -1,0 +1,72 @@
+# Spawnpoint
+
+Spawnpoint leases CS2 game servers to Konventix like a cloud provider, on top of Agones in the
+SXLAN RKE2 cluster. The source of truth is `Spawnpoint_SPEC.md` (German). Read the relevant section
+before changing anything. Kubebuilder conventions (layout, generated files, scaffold markers) are in
+`AGENTS.md` and apply here too.
+
+- Go module: `gitlab.sxcs.de/spawnpoint/spawnpoint`
+- API group: `spawnpoint.sxcs.de`, version `v1alpha1`
+- Pinned: Go toolchain in `go.mod`, tool versions in `Makefile`, Agones 1.61.0, Kubernetes 1.35
+  (envtest and kind node image). Use `bin/kubebuilder` (`make kubebuilder`), not a global install.
+- Prototype manifests the design is based on: `../prototype/` (outside this repo).
+
+## Commands
+
+```sh
+make test          # manifests, generate, fmt, vet, envtest unit tests. Must pass before every commit.
+make lint          # golangci-lint (lint-fix to auto-fix)
+make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-hostpath,
+                   # StorageClasses ceph-rbd/ceph-rbd-retain, VolumeSnapshotClass csi-rbd-snap,
+                   # tainted gameserver node, namespace cs2
+make kind-smoke    # golden PVC -> snapshot -> clone in an Agones GameServer
+make kind-down
+make test-e2e      # e2e against the kind cluster
+```
+
+The Makefile exports `KUBECONFIG=bin/kind.kubeconfig` for every cluster target. To use kubectl by
+hand against kind: `kubectl --kubeconfig bin/kind.kubeconfig ...`.
+
+## Hard rules (spec §16)
+
+1. Spec first: change CRDs or the API in `Spawnpoint_SPEC.md` or the OpenAPI spec, then in code.
+2. After changing API types run `make manifests generate`. Never hand-edit generated files.
+3. Reconcile is idempotent. Running it twice in a row changes nothing.
+4. No state in memory. Everything that must survive lives in the CR status.
+5. Status only via the status subresource; handle conflicts with patch or retry.
+6. Wait with `RequeueAfter`, never `sleep`. TTL via `status.expiresAt`, never timers.
+7. Clean up with finalizers; child resources carry OwnerReferences.
+8. Keep RBAC markers minimal.
+9. Use the Agones and kubebuilder APIs from the pinned versions and their shipped CRD YAMLs (Go module
+   cache), not from memory.
+10. No credentials in logs, events or status fields.
+11. Only work against kind (or a dev namespace once one exists). Never use `~/.kube` configs or the
+    production RKE2 cluster, not even read-only, unless the user explicitly asks.
+12. The Steam Web API key never leaves the controller. GSLTs never appear in logs, status or events.
+
+Only report success once `make test` and `make lint` pass.
+
+## Cluster facts that shape the code (spec §6.2, §8, §10)
+
+- No hostPorts. Each GameServer gets its own `LoadBalancer` Service from MetalLB pool `gameserver`
+  (fixed ports 27015 UDP/TCP, 27020 UDP for CSTV), created by the controller. The player-facing
+  address is that Service IP, not `GameServer.status.address` (that is the node IP).
+- Game server pods: namespace `cs2`, nodeSelector + toleration `sxcs.de/workload=gameserver`.
+- Game files: generic ephemeral volume cloned from a `VolumeSnapshot` (class `csi-rbd-snap`) of the
+  golden PVC (`ceph-rbd-retain`); clones use `ceph-rbd`.
+- Agones allocator service is not installed; allocate via `GameServerAllocation` through the
+  Kubernetes API.
+- Pin all images by tag or digest, never `:latest`.
+- kind differs from Ceph: hostpath volumes are node-local, so the kind StorageClasses only allow the
+  gameserver node. Every pod that mounts a game volume (build job included) must tolerate the
+  gameserver taint.
+
+## CI and deployment
+
+- `.gitlab-ci.yml`: lint, test, `build:image` (pushes `registry.sxcs.de/spawnpoint/spawnpoint:sha-<short>`
+  from main only), manual `e2e` on the VM runner (`vm-gitlab-runner-3-alpha`; the `ct-*` runners
+  are LXC and cannot nest kind). Images in CI are pinned to exact versions.
+- Deployment to the cluster goes through GitOps, never `kubectl apply`/`make deploy` against RKE2:
+  the `kubernetes/fleet-workloads` repo (local: `~/git/sxcs.de/kubernetes/fleet-workloads`) holds
+  Fleet bundles/HelmOps, see `apps/konventix-app/` for the pattern (OCI Helm chart on
+  registry.sxcs.de, polled by a HelmOp). Spawnpoint gets its own bundle there once it has a chart.
