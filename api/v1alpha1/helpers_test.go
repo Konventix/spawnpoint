@@ -23,6 +23,12 @@ import (
 	"testing"
 )
 
+// Values shared by the validation tests of several kinds.
+const (
+	invalidPhase   = "Bogus"
+	gameServerName = "cs2-competitive-abcde-xyz12"
+)
+
 var nameCounter atomic.Int64
 
 // uniqueName returns a DNS-1123 name that no other test case uses.

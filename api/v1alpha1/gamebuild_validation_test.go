@@ -164,7 +164,7 @@ func TestGameBuildStatusSubresource(t *testing.T) {
 	}
 
 	// An invalid phase is rejected.
-	gb.Status.Phase = "Bogus"
+	gb.Status.Phase = invalidPhase
 	if err := k8sClient.Status().Update(ctx, gb); err == nil {
 		t.Errorf("invalid phase accepted")
 	}

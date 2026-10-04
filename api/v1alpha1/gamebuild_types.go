@@ -21,15 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// Game identifies a game that Spawnpoint can build and run.
-// +kubebuilder:validation:Enum=cs2
-type Game string
-
-const (
-	// GameCS2 is Counter-Strike 2.
-	GameCS2 Game = "cs2"
-)
-
 // GameBuildPhase is a summary of where a GameBuild is in its lifecycle. Controllers decide based on
 // conditions and fields, not on the phase.
 // +kubebuilder:validation:Enum=Pending;Downloading;Snapshotting;Verifying;Verified;Failed

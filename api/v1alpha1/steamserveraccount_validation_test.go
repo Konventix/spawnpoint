@@ -127,18 +127,18 @@ func TestSteamServerAccountStatusSubresource(t *testing.T) {
 		Phase:          spawnpointv1alpha1.SteamAccountPhaseAssigned,
 		SteamID:        "90123456789012345",
 		TokenSecretRef: "ssa-status-token",
-		AssignedTo:     "cs2-competitive-abcde-xyz12",
+		AssignedTo:     gameServerName,
 		AssignedAt:     &now,
 		LastCheckedAt:  &now,
 	}
 	if err := k8sClient.Status().Update(ctx, a); err != nil {
 		t.Fatalf("status update: %v", err)
 	}
-	if a.Status.AssignedTo != "cs2-competitive-abcde-xyz12" {
+	if a.Status.AssignedTo != gameServerName {
 		t.Errorf("assignedTo = %q", a.Status.AssignedTo)
 	}
 
-	a.Status.Phase = "Bogus"
+	a.Status.Phase = invalidPhase
 	if err := k8sClient.Status().Update(ctx, a); err == nil {
 		t.Errorf("invalid phase accepted")
 	}

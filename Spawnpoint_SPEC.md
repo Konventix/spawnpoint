@@ -387,7 +387,7 @@ Beispiel `POST /v1/leases`:
 Antwort 202 (vollständiges Lease, hier gekürzt):
 
 ```json
-{ "id": "lease-3f9a1c2b7d4e5f60", "template": "cs2-competitive", "phase": "Pending" }
+{ "id": "lease-d74377905d39a64b", "template": "cs2-competitive", "phase": "Pending" }
 ```
 
 Idempotenz: Der Lease-Name wird aus einem Hash des `Idempotency-Key` gebildet. Ein zweiter Request mit demselben Key und demselben Body liefert das bestehende Lease mit 200 zurück (Details siehe Festlegungen oben).
@@ -403,7 +403,7 @@ Zustellung:
 
 Festlegungen Events:
 
-* Event-ID: `evt-` plus die ersten 8 Byte von SHA-256 über `<Ressourcenname>/<Phase>` (z. B. `lease-3f9a1c2b7d4e5f60/Ready`), hex. `occurredAt` ist der Zeitpunkt des Phasenwechsels, Wiederholungen sind also bytegleich.
+* Event-ID: `evt-` plus die ersten 8 Byte von SHA-256 über `<Ressourcenname>/<Phase>` (z. B. `lease-d74377905d39a64b/Ready`), hex. `occurredAt` ist der Zeitpunkt des Phasenwechsels, Wiederholungen sind also bytegleich.
 * Signatur: HMAC-SHA256 über den rohen Body, hex in Kleinbuchstaben. 2xx gilt als Bestätigung. Alles andere, Timeout (10 s) oder Verbindungsfehler: Retry mit exponentiellem Backoff ohne festes Limit.
 * Zustellung mindestens einmal, aber nur für die aktuelle Phase: Wechselt eine Ressource weiter, bevor ein älteres Event bestätigt wurde, entfällt das ältere. Keine Reihenfolge über Ressourcen hinweg.
 * Envelope: `id`, `type`, `occurredAt`, genau eines von `lease` oder `build`, `labels` (nur bei Lease-Events, die Labels des Leases).
@@ -414,10 +414,10 @@ Payload (Beispiel):
 
 ```json
 {
-  "id": "evt-6c51f9292cfb5ce6",
+  "id": "evt-1f59c7fe6ba598dc",
   "type": "lease.ready",
   "occurredAt": "2026-10-04T18:00:03Z",
-  "lease": "lease-3f9a1c2b7d4e5f60",
+  "lease": "lease-d74377905d39a64b",
   "labels": { "konventix.match-id": "4711" }
 }
 ```

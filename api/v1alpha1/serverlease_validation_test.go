@@ -194,7 +194,7 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 	expires := metav1.NewTime(now.Add(2 * time.Hour))
 	lease.Status = spawnpointv1alpha1.ServerLeaseStatus{
 		Phase:          spawnpointv1alpha1.LeasePhaseReady,
-		GameServerName: "cs2-competitive-abcde-xyz12",
+		GameServerName: gameServerName,
 		Build:          exampleBuild,
 		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.111", Port: 27015, TVPort: 27020},
 		CredentialsRef: lease.Name + "-credentials",
@@ -222,8 +222,8 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*spawnpointv1alpha1.ServerLeaseStatus){
-		"unknown phase":         func(s *spawnpointv1alpha1.ServerLeaseStatus) { s.Phase = "Bogus" },
-		"unknown notifiedPhase": func(s *spawnpointv1alpha1.ServerLeaseStatus) { s.NotifiedPhase = "Bogus" },
+		"unknown phase":         func(s *spawnpointv1alpha1.ServerLeaseStatus) { s.Phase = invalidPhase },
+		"unknown notifiedPhase": func(s *spawnpointv1alpha1.ServerLeaseStatus) { s.NotifiedPhase = invalidPhase },
 		"port out of range":     func(s *spawnpointv1alpha1.ServerLeaseStatus) { s.Endpoint.Port = 70000 },
 	} {
 		t.Run(name, func(t *testing.T) {
