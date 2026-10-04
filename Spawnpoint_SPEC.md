@@ -201,11 +201,15 @@ spec:
 status:
   phase: Verified        # Pending | Downloading | Snapshotting | Verifying | Verified | Failed
   snapshotName: cs2-12345678
+  jobName: cs2-12345678-build   # Build-Job (steamcmd)
   reportedVersion: ""    # Ausgabe von RCON "version" im Verifikationslauf
   startedAt: ""
   finishedAt: ""
-  conditions: \[]
+  observedGeneration: 1
+  conditions: \[]       # Downloaded, SnapshotReady, Verified
 ```
+
+Validierung: `game` ist ein Enum (derzeit nur `cs2`), `steamAppId` ist positiv (cs2 = 730), `branch` hat den Default `public` und ist ein einfacher Bezeichner (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, höchstens 63 Zeichen), `buildId` besteht nur aus Ziffern (1 bis 20 Zeichen). Ein Build ist genau ein Steam-Build, deshalb ist die gesamte `spec` unveränderlich (CEL `self == oldSelf`). Für einen anderen Build wird ein neues `GameBuild` angelegt. Der Objektname ist `<game>-<buildid>`.
 
 ### 5.4 SteamServerAccount
 
@@ -228,10 +232,13 @@ status:
   assignedTo: cs2-competitive-abcde-xyz12   # GameServer-Name
   assignedAt: ""
   lastCheckedAt: ""
-  conditions: \[]
+  observedGeneration: 1
+  conditions: \[]         # TokenReady, Synced
 ```
 
-Das Token selbst steht nur im referenzierten Secret, nie im Status.
+Validierung: `appId` ist positiv und unveränderlich, `memo` ist Pflicht, unveränderlich und höchstens 128 Zeichen lang. `tokenSecretRef` enthält nur den Secret-Namen (gleicher Namespace). Printer-Columns: App, Phase, Assigned To, Alter, damit `kubectl get ssa` den Pool auf einen Blick zeigt.
+
+Das Token selbst steht nur im referenzierten Secret, nie im Status und in keinem anderen Feld des CRDs.
 
 ## 6\. Controller-Verhalten
 

@@ -21,38 +21,82 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+// SteamAccountPhase is a summary of where a SteamServerAccount is in the token pool. Controllers
+// decide based on conditions and fields, not on the phase.
+// +kubebuilder:validation:Enum=Free;Assigned;Expired;Failed
+type SteamAccountPhase string
 
-// SteamServerAccountSpec defines the desired state of SteamServerAccount
+const (
+	// SteamAccountPhaseFree means the account is in the pool and not assigned to any GameServer.
+	SteamAccountPhaseFree SteamAccountPhase = "Free"
+	// SteamAccountPhaseAssigned means the account is assigned to exactly one GameServer.
+	SteamAccountPhaseAssigned SteamAccountPhase = "Assigned"
+	// SteamAccountPhaseExpired means Steam reports the token as expired; it is waiting for renewal.
+	SteamAccountPhaseExpired SteamAccountPhase = "Expired"
+	// SteamAccountPhaseFailed means the account has no valid Steam counterpart or cannot be managed.
+	SteamAccountPhaseFailed SteamAccountPhase = "Failed"
+)
+
+// Condition types set on SteamServerAccount.status.conditions.
+const (
+	// SteamAccountConditionTokenReady is True while the token Secret exists and holds a valid token.
+	SteamAccountConditionTokenReady = "TokenReady"
+	// SteamAccountConditionSynced is True while the account matches the one reported by the Steam Web API.
+	SteamAccountConditionSynced = "Synced"
+)
+
+// SteamServerAccountSpec defines the desired state of SteamServerAccount.
 type SteamServerAccountSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+	// appId is the Steam app ID the account is created for (730 for CS2).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="appId is immutable"
+	// +required
+	AppID int32 `json:"appId"`
 
-	// foo is an example field of SteamServerAccount. Edit steamserveraccount_types.go to remove/update
-	// +optional
-	Foo *string `json:"foo,omitempty"`
+	// memo is the memo stored on the Steam account, by convention "spawnpoint/<name>". Spawnpoint uses
+	// it to recognise its own accounts when reconciling against the Steam Web API.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memo is immutable"
+	// +required
+	Memo string `json:"memo"`
 }
 
 // SteamServerAccountStatus defines the observed state of SteamServerAccount.
+// The game server login token (GSLT) is never part of this type; it lives only in the Secret
+// referenced by tokenSecretRef.
 type SteamServerAccountStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// observedGeneration is the generation of the spec the controller last acted on.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
+	// phase is a summary of the account's state in the pool.
+	// +optional
+	Phase SteamAccountPhase `json:"phase,omitempty"`
+
+	// steamId is the SteamID of the game server account.
+	// +optional
+	SteamID string `json:"steamId,omitempty"`
+
+	// tokenSecretRef is the name of the Secret in the same namespace that holds the token.
+	// +optional
+	TokenSecretRef string `json:"tokenSecretRef,omitempty"`
+
+	// assignedTo is the name of the GameServer the account is assigned to. Empty while Free.
+	// +optional
+	AssignedTo string `json:"assignedTo,omitempty"`
+
+	// assignedAt is when the account was assigned to the GameServer.
+	// +optional
+	AssignedAt *metav1.Time `json:"assignedAt,omitempty"`
+
+	// lastCheckedAt is when the account was last compared with the Steam Web API.
+	// +optional
+	LastCheckedAt *metav1.Time `json:"lastCheckedAt,omitempty"`
 
 	// conditions represent the current state of the SteamServerAccount resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
+	// Types used: TokenReady, Synced.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,8 +105,15 @@ type SteamServerAccountStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=ssa
+// +kubebuilder:printcolumn:name="App",type=integer,JSONPath=`.spec.appId`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Assigned To",type=string,JSONPath=`.status.assignedTo`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// SteamServerAccount is the Schema for the steamserveraccounts API
+// SteamServerAccount is one Steam game server account (GSLT) in the token pool.
+// The token itself is never stored in this object, neither in spec nor in status; it lives only in
+// the Secret that status.tokenSecretRef names.
 type SteamServerAccount struct {
 	metav1.TypeMeta `json:",inline"`
 
