@@ -11,14 +11,31 @@ spec:
     kind: SteamServerAccount
     listKind: SteamServerAccountList
     plural: steamserveraccounts
+    shortNames:
+    - ssa
     singular: steamserveraccount
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.appId
+      name: App
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.assignedTo
+      name: Assigned To
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: SteamServerAccount is the Schema for the steamserveraccounts
-          API
+        description: |-
+          SteamServerAccount is one Steam game server account (GSLT) in the token pool.
+          The token itself is never stored in this object, neither in spec nor in status; it lives only in
+          the Secret that status.tokenSecretRef names.
         properties:
           apiVersion:
             description: |-
@@ -40,25 +57,45 @@ spec:
           spec:
             description: spec defines the desired state of SteamServerAccount
             properties:
-              foo:
-                description: foo is an example field of SteamServerAccount. Edit steamserveraccount_types.go
-                  to remove/update
+              appId:
+                description: appId is the Steam app ID the account is created for
+                  (730 for CS2).
+                format: int32
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: appId is immutable
+                  rule: self == oldSelf
+              memo:
+                description: |-
+                  memo is the memo stored on the Steam account, by convention "spawnpoint/<name>". Spawnpoint uses
+                  it to recognise its own accounts when reconciling against the Steam Web API.
+                maxLength: 128
+                minLength: 1
                 type: string
+                x-kubernetes-validations:
+                - message: memo is immutable
+                  rule: self == oldSelf
+            required:
+            - appId
+            - memo
             type: object
           status:
             description: status defines the observed state of SteamServerAccount
             properties:
+              assignedAt:
+                description: assignedAt is when the account was assigned to the GameServer.
+                format: date-time
+                type: string
+              assignedTo:
+                description: assignedTo is the name of the GameServer the account
+                  is assigned to. Empty while Free.
+                type: string
               conditions:
                 description: |-
                   conditions represent the current state of the SteamServerAccount resource.
                   Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  Types used: TokenReady, Synced.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -117,6 +154,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              lastCheckedAt:
+                description: lastCheckedAt is when the account was last compared with
+                  the Steam Web API.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: observedGeneration is the generation of the spec the
+                  controller last acted on.
+                format: int64
+                type: integer
+              phase:
+                description: phase is a summary of the account's state in the pool.
+                enum:
+                - Free
+                - Assigned
+                - Expired
+                - Failed
+                type: string
+              steamId:
+                description: steamId is the SteamID of the game server account.
+                type: string
+              tokenSecretRef:
+                description: tokenSecretRef is the name of the Secret in the same
+                  namespace that holds the token.
+                type: string
             type: object
         required:
         - spec

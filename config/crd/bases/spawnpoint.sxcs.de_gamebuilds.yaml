@@ -11,13 +11,35 @@ spec:
     kind: GameBuild
     listKind: GameBuildList
     plural: gamebuilds
+    shortNames:
+    - gb
     singular: gamebuild
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.game
+      name: Game
+      type: string
+    - jsonPath: .spec.buildId
+      name: Build
+      type: string
+    - jsonPath: .spec.branch
+      name: Branch
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.snapshotName
+      name: Snapshot
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: GameBuild is the Schema for the gamebuilds API
+        description: GameBuild is one Steam build of a game, downloaded, snapshotted
+          and verified by the build controller.
         properties:
           apiVersion:
             description: |-
@@ -39,11 +61,37 @@ spec:
           spec:
             description: spec defines the desired state of GameBuild
             properties:
-              foo:
-                description: foo is an example field of GameBuild. Edit gamebuild_types.go
-                  to remove/update
+              branch:
+                default: public
+                description: branch is the Steam beta branch the build was taken from.
+                maxLength: 63
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
                 type: string
+              buildId:
+                description: buildId is the Steam build ID as a decimal string.
+                maxLength: 20
+                minLength: 1
+                pattern: ^[0-9]+$
+                type: string
+              game:
+                description: game is the game this build belongs to.
+                enum:
+                - cs2
+                type: string
+              steamAppId:
+                description: steamAppId is the Steam app ID that is downloaded (730
+                  for cs2).
+                format: int32
+                minimum: 1
+                type: integer
+            required:
+            - buildId
+            - game
+            - steamAppId
             type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
           status:
             description: status defines the observed state of GameBuild
             properties:
@@ -51,13 +99,7 @@ spec:
                 description: |-
                   conditions represent the current state of the GameBuild resource.
                   Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  Types used: Downloaded, SnapshotReady, Verified.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +158,42 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              finishedAt:
+                description: finishedAt is when the build reached Verified or Failed.
+                format: date-time
+                type: string
+              jobName:
+                description: jobName is the name of the Job that downloads the build
+                  onto the base PVC.
+                type: string
+              observedGeneration:
+                description: observedGeneration is the generation of the spec the
+                  controller last acted on.
+                format: int64
+                type: integer
+              phase:
+                description: phase is a summary of the build lifecycle.
+                enum:
+                - Pending
+                - Downloading
+                - Snapshotting
+                - Verifying
+                - Verified
+                - Failed
+                type: string
+              reportedVersion:
+                description: reportedVersion is the output of the RCON "version" command
+                  in the verification run.
+                type: string
+              snapshotName:
+                description: snapshotName is the name of the VolumeSnapshot holding
+                  the game files of this build.
+                type: string
+              startedAt:
+                description: startedAt is when the controller started working on the
+                  build.
+                format: date-time
+                type: string
             type: object
         required:
         - spec
