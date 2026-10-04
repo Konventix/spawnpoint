@@ -292,24 +292,36 @@ Invarianten:
 
 ## 7\. REST-API
 
-Basis: `/v1`, JSON, Fehler als `application/problem+json`. Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik).
+Basis: `/v1`, JSON, Fehler als `application/problem+json` (RFC 9457, `type` als stabile URI `https://spawnpoint.sxcs.de/problems/<name>` oder `about:blank`). Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik), außer `/healthz` und `/readyz`. Vertrag: `api/openapi/spawnpoint.yaml` (OpenAPI 3.0.3), intern `api/openapi/internal.yaml`.
 
 |Methode|Pfad|Zweck|
 |-|-|-|
 |GET|`/v1/templates`|Templates auflisten|
 |GET|`/v1/templates/{name}`|Template mit aktivem Build und freien Servern|
-|POST|`/v1/leases`|Lease anfordern. Header `Idempotency-Key` Pflicht. Antwort 202|
+|POST|`/v1/leases`|Lease anfordern. Header `Idempotency-Key` Pflicht. Antwort 202, Wiederholung 200|
 |GET|`/v1/leases/{id}`|Phase, Endpoint, Ablaufzeit|
-|GET|`/v1/leases/{id}/credentials`|RCON- und Server-Passwort (auditiert)|
-|POST|`/v1/leases/{id}/renew`|TTL verlängern|
-|DELETE|`/v1/leases/{id}`|Freigeben|
-|GET|`/v1/capacity`|Ready-Server pro Template|
+|GET|`/v1/leases/{id}/credentials`|RCON- und Server-Passwort (auditiert, nur in `Ready`, sonst 409)|
+|POST|`/v1/leases/{id}/renew`|TTL verlängern, Body `{"ttlSeconds": n}`, Antwort 200|
+|DELETE|`/v1/leases/{id}`|Freigeben, idempotent: 202 (läuft), 204 (existiert nicht)|
+|GET|`/v1/capacity`|Ready- und vergebene Server pro Template|
 |GET|`/v1/builds`|Builds und ihre Phasen|
-|POST|`/v1/builds/{name}/promote`|Build manuell aktivieren (bei `buildPolicy: manual`)|
+|POST|`/v1/builds/{name}/promote`|Build manuell aktivieren (bei `buildPolicy: manual`), Body `{"template": "<name>"}`, Antwort 202|
 |GET|`/v1/events`|Server-Sent Events|
-|GET|`/healthz`, `/readyz`, `/metrics`|Betrieb|
+|GET|`/healthz`, `/readyz`|Betrieb, ohne Auth|
+|GET|`/metrics`|Prometheus, nicht Teil des OpenAPI-Vertrags|
 
-Später: `POST /v1/reservations` (Kapazität vorab), `placement` in Lease-Requests.
+Später: `POST /v1/reservations` (Kapazität vorab). `placement` ist im Lease-Request bereits als optionales, reserviertes Objekt vorhanden. Es muss fehlen oder leer sein, sonst 422 (`placement-unsupported`), damit kein Client ein ignoriertes Placement für wirksam hält.
+
+Festlegungen der API:
+
+* **Lease-ID:** `lease-` plus die ersten 8 Byte von SHA-256 über den `Idempotency-Key` (UTF-8), hex. Muster `^lease-[0-9a-f]{16}$`. Key: 1 bis 255 druckbare ASCII-Zeichen ohne Leerzeichen.
+* **Idempotenz:** Die API speichert am Lease einen Hash des normalisierten Requests (Annotation `spawnpoint.sxcs.de/request-hash`, über `template`, `ttlSeconds`, `allocationDeadlineSeconds`, `labels`, `placement`). Neuer Key: 202 mit `Location`. Gleicher Key, gleicher Request: 200 mit dem aktuellen Lease, gleich in welcher Phase. Gleicher Key, anderer Request: 422 (`idempotency-key-mismatch`). Renew ändert den gespeicherten Hash nicht. Lease wird gerade freigegeben: 409 (`lease-releasing`). Nach abgeschlossener Freigabe existiert das Lease nicht mehr, derselbe Key erzeugt dann ein neues Lease mit derselben ID. Keys müssen deshalb pro Anforderung eindeutig sein.
+* **Lease-Request:** `template` Pflicht. `ttlSeconds` optional (Default `defaultTTLSeconds` des Templates, mindestens 60, über `maxTTLSeconds` 422 `ttl-exceeds-max`). `allocationDeadlineSeconds` optional (Default 300, höchstens 3600). Unbekanntes Template 422 (`unknown-template`). Label-Präfixe `spawnpoint.sxcs.de/` und `agones.dev/` sind reserviert, 422 (`reserved-label`). Syntaxfehler 400, Schemaverletzungen im Body 422 (`validation`).
+* **Renew:** setzt die Gesamt-TTL ab `allocatedAt` (`expiresAt = allocatedAt + ttlSeconds`). Über `maxTTLSeconds` wird abgelehnt (422 `ttl-exceeds-max`), nicht gekappt. Kleiner als die aktuelle TTL: 422 (`ttl-decrease`), Renew verkürzt nie. Lease in `Released`, `Expired`, `Failed` oder in Freigabe: 409 (`lease-terminal`).
+* **Release:** 202 ohne Body, wenn das Lease existiert (jede Phase, auch bei bereits laufender Freigabe). Aus `Pending`, `Allocating` oder `Ready` endet es in `Released` mit Event `lease.released`. Bei `Expired` oder `Failed` wird nur der Datensatz entfernt, ohne weiteres Event. 204, wenn kein Lease existiert. `GET` liefert danach kurz noch die alte Phase, dann `Released`, nach dem Aufräumen 404.
+* **Credentials:** `rconPassword`, `serverPassword` (leerer String, wenn der Server keins hat). `Cache-Control: no-store`. Audit-Log mit Client-ID, Lease und Zeitpunkt, nie mit den Werten.
+* **Promote:** Body `{"template": "<name>"}`, weil es pro Spiel mehrere Templates geben kann. Build nicht `Verified`: 409 (`build-not-verified`). Template nicht `manual`: 409 (`template-not-manual`). Unbekanntes Template oder anderes Spiel: 422 (`unknown-template`, `game-mismatch`). Jeder `Verified`-Build ist erlaubt, auch ein älterer (Rollback). Erneutes Promote des aktiven Builds ist ein No-op. Antwort 202 mit dem Template; `activeBuild` wechselt, sobald der Template-Reconciler die Vorgabe übernommen hat.
+* **Fehlercodes allgemein:** 401 ungültiges oder fehlendes Token, 403 gültiges Token, aber Client nicht zugelassen, 503 mit `Retry-After`, wenn die Kubernetes-API nicht erreichbar ist. Kein Rate-Limit, daher kein 429.
 
 ### Interne Endpunkte (nur aus dem Cluster)
 
@@ -318,6 +330,13 @@ Später: `POST /v1/reservations` (Kapazität vorab), `placement` in Lease-Reques
 |POST|`/internal/v1/tokens/claim`|GSLT für einen GameServer anfordern. Auth über projiziertes ServiceAccount-Token (TokenReview), GameServer-Name aus der Downward API. Idempotent pro GameServer|
 
 Die internen Endpunkte sind nur aus dem Namespace der CS2-Pods erreichbar (NetworkPolicy) und nicht über den externen Ingress.
+
+Festlegungen Token-Claim:
+
+* Token: projiziertes ServiceAccount-Token mit Audience `spawnpoint-internal`, geprüft per `TokenReview` für diese Audience. Verlangt werden der konfigurierte ServiceAccount der Gameserver-Pods in `cs2` und ein an einen Pod gebundenes Token (`authentication.kubernetes.io/pod-name` und `pod-uid`), dessen Pod mit dieser UID noch existiert und zu einem GameServer gehört.
+* Body `{"gameServer": "<name>"}`, Name per Downward API (`metadata.name`, bei Agones gleich dem GameServer-Namen). Er muss dem Pod-Namen aus dem Token entsprechen, sonst 403 (`game-server-mismatch`). So kann ein Pod nur für sich selbst ein Token holen.
+* Antwort 200 mit `gameServer`, `account`, `appId`, `token`, beim ersten und bei jedem weiteren Claim desselben GameServers gleich. `Cache-Control: no-store`, der Response-Body wird nie geloggt.
+* Kein freier Account und keiner erzeugbar (Pool leer, Steam nicht erreichbar): 503 mit `Retry-After` (`token-pool-exhausted`). GameServer unbekannt: 404. Ungültiges Token: 401.
 
 Beispiel `POST /v1/leases`:
 
@@ -329,13 +348,13 @@ Beispiel `POST /v1/leases`:
 }
 ```
 
-Antwort 202:
+Antwort 202 (vollständiges Lease, hier gekürzt):
 
 ```json
-{ "id": "lease-3f9a1c2b7d4e5f60", "phase": "Pending" }
+{ "id": "lease-3f9a1c2b7d4e5f60", "template": "cs2-competitive", "phase": "Pending" }
 ```
 
-Idempotenz: Der Lease-Name wird aus einem Hash des `Idempotency-Key` gebildet. Ein zweiter Request mit demselben Key liefert das bestehende Lease zurück.
+Idempotenz: Der Lease-Name wird aus einem Hash des `Idempotency-Key` gebildet. Ein zweiter Request mit demselben Key und demselben Body liefert das bestehende Lease mit 200 zurück (Details siehe Festlegungen oben).
 
 ### Events
 
@@ -346,11 +365,20 @@ Zustellung:
 * Webhook an eine konfigurierte Konventix-URL, Header `X-Spawnpoint-Event-Id` (für Deduplizierung) und `X-Spawnpoint-Signature: sha256=<HMAC des Bodys>`. Retry mit Backoff. Der Zustellzustand steht im CR-Status (`status.notifiedPhase`, siehe 6.1). Die Event-ID wird deterministisch aus Ressourcenname und Phase gebildet, damit Wiederholungen dedupliziert werden können.
 * SSE unter `/v1/events` für Dashboards und Debugging.
 
+Festlegungen Events:
+
+* Event-ID: `evt-` plus die ersten 8 Byte von SHA-256 über `<Ressourcenname>/<Phase>` (z. B. `lease-3f9a1c2b7d4e5f60/Ready`), hex. `occurredAt` ist der Zeitpunkt des Phasenwechsels, Wiederholungen sind also bytegleich.
+* Signatur: HMAC-SHA256 über den rohen Body, hex in Kleinbuchstaben. 2xx gilt als Bestätigung. Alles andere, Timeout (10 s) oder Verbindungsfehler: Retry mit exponentiellem Backoff ohne festes Limit.
+* Zustellung mindestens einmal, aber nur für die aktuelle Phase: Wechselt eine Ressource weiter, bevor ein älteres Event bestätigt wurde, entfällt das ältere. Keine Reihenfolge über Ressourcen hinweg.
+* Envelope: `id`, `type`, `occurredAt`, genau eines von `lease` oder `build`, `labels` (nur bei Lease-Events, die Labels des Leases).
+* SSE: Format `id: <Event-ID>`, `event: <Typ>`, `data: <Event als JSON>`, alle 15 s ein Kommentar `: keepalive`. Best effort ohne Replay, `Last-Event-ID` wird ignoriert, jede API-Replica sendet unabhängig.
+* OpenAPI 3.0 kennt keine `webhooks`. Der Webhook ist in `info.description` und als Erweiterung `x-webhooks` beschrieben.
+
 Payload (Beispiel):
 
 ```json
 {
-  "id": "evt-01J9...",
+  "id": "evt-6c51f9292cfb5ce6",
   "type": "lease.ready",
   "occurredAt": "2026-10-04T18:00:03Z",
   "lease": "lease-3f9a1c2b7d4e5f60",
