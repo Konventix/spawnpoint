@@ -425,7 +425,7 @@ Weitere Rollen des Spawnpoint-Binaries für den Test-Pod: `--role=build-verifier
 * Ein initContainer mit dem gepinnten `joedwards32/cs2`-Image schreibt die Ausgabe von `steamcmd +login anonymous +app_info_update 1 +app_info_print 730 +quit` in ein `emptyDir`.
 * Der Hauptcontainer ist das Spawnpoint-Image in der Rolle `--role=version-watcher` (`--app-info-file`, `--game`, `--app-id`, `--branch`, `--namespace`). Er parst die KeyValues-Ausgabe (`"730"` → `depots` → `branches` → `<branch>` → `buildid`) und legt `GameBuild` `cs2-<buildid>` an. Idempotent über den Namen, `AlreadyExists` gilt als Erfolg. Fehlt Branch oder Build-ID, endet der Lauf mit Fehler und legt nichts an.
 * Eigenes ServiceAccount, Role nur `get` und `create` auf `gamebuilds` im Namespace `cs2`.
-* Alternative Quelle zum Prüfen: Steam Web API `ISteamApps/UpToDateCheck` mit der Version aus `steam.inf` (Zuverlässigkeit für CS2 offen).
+* Einzige Quelle ist steamcmd `app\_info\_print`. Die Steam Web API (`ISteamApps/UpToDateCheck`) wird nicht verwendet (Entscheidung 05.10.2026).
 * Metrik: installierter Build gegenüber aktuellem Build. `spawnpoint_build_latest` ist noch offen (TODO): Der CronJob-Pod lebt zu kurz für einen Scrape, die Metrik soll später der Controller aus dem neuesten `GameBuild` ableiten.
 
 ### 6.5 Token-Pool-Reconciler (SteamServerAccount)
@@ -757,15 +757,17 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~API-Erreichbarkeit~~ (05.10.2026): `http://spawnpoint-api.cs2.svc.cluster.local`, nur clusterintern; im OpenAPI-Vertrag zusätzlich ein lokaler Prism-Mock als Server.
 * ~~Aufräumen beendeter Leases~~ (05.10.2026): `Expired` und `Failed` löscht der Lease-Reconciler 72 h nach `status.finishedAt` (Flag `--lease-retention`, `0` schaltet ab; Abschnitt 6.1). Bis dahin bleiben sie für Resync und Diagnose sichtbar.
 
+* ~~UpToDateCheck~~ (05.10.2026): nicht verwendet, nur steamcmd (Abschnitt 6.4).
+* ~~Dev-Umgebung~~ (05.10.2026): Namespace `cs2-dev` aus `kubernetes/fleet-workloads` (`apps/cs2-dev/`) mit ServiceAccount `spawnpoint-dev` (Namespace-Admin plus Agones-, Spawnpoint- und Snapshot-Ressourcen, nur in `cs2-dev`). Agones verwaltet GameServer in `cs2` und `cs2-dev`. Tests gegen echtes CS2, Ceph und MetalLB laufen dort, `cs2` bleibt der LAN vorbehalten.
+* ~~`notifiedPhase` für GameBuild~~ (05.10.2026): kommt mit M7 (Abschnitt 5.3), analog zu Leases.
+* ~~Guaranteed QoS der Fleet-Pods~~ (05.10.2026): Agones läuft als Fleet-Bundle `infrastructure/agones/` aus `kubernetes/fleet-workloads` (1.61.0), SDK-Sidecar mit Requests gleich Limits (50m CPU, 64Mi).
+* ~~Deployment-Ort~~ (05.10.2026): Spawnpoint (API und Controller) läuft im Namespace `cs2`, ausgerollt als OCI-Helm-Chart per HelmOp aus `kubernetes/fleet-workloads`; RBAC nur Namespace-weit.
+
 Offen:
 
 1. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen und den Pool vor dem Event ausreichend groß anlegen. Beobachtung: Ohne GSLT startet der Prototyp-Server, verbindet sich mit Steam und aktiviert VAC („No Steam account token was specified“). Zu prüfen, ob Clients ohne GSLT verbinden können und ob der Server in der Serverliste fehlt.
 2. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
-3. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
-4. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
-5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
-6. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Klären, ob ein Login mit dem Vereinskonto Delta-Updates ermöglicht (spart Download und Platz), oder dauerhaft Vollinstallation (rund 9 min) nutzen.
-7. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
-8. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
-9. **Guaranteed QoS der Fleet-Pods:** Der Agones-SDK-Sidecar hat per Default nur einen CPU-Request (`agones.image.sdk.*` im Helm-Chart). Für Guaranteed QoS und exklusive Kerne (Abschnitt 10) müssen dort Requests gleich Limits gesetzt werden (Fleet-Bundle von Agones).
-10. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
+3. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
+4. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Vorerst Vollinstallation (rund 9 min). Optional später: Login mit dem Vereinskonto für Delta-Updates (spart Download und Platz).
+5. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
+6. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
