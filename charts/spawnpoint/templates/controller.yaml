@@ -76,6 +76,16 @@ spec:
             - --build-node-selector={{ join "," $pairs }}
             {{- end }}
             - --build-tolerations={{ join "," $c.build.tolerations }}
+            - --build-cpu-request={{ $c.build.resources.requests.cpu }}
+            - --build-memory-request={{ $c.build.resources.requests.memory }}
+            - --build-memory-limit={{ $c.build.resources.limits.memory }}
+            {{- with $c.build.resources.limits.cpu }}
+            - --build-cpu-limit={{ . }}
+            {{- end }}
+            {{- $vpairs := list }}
+            {{- range $k, $v := $c.verify.nodeSelector }}{{ $vpairs = append $vpairs (printf "%s=%s" $k $v) }}{{ end }}
+            - --verify-node-selector={{ join "," $vpairs }}
+            - --verify-tolerations={{ join "," $c.verify.tolerations }}
             {{- if $c.webhook.url }}
             - --webhook-url={{ $c.webhook.url }}
             - --webhook-secret-file=/etc/spawnpoint/webhook/{{ $c.webhook.secretKey }}

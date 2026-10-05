@@ -105,7 +105,10 @@ func TestBuildConfigValidate(t *testing.T) {
 		JobDeadline: time.Hour, SnapshotTimeout: time.Minute,
 		CS2Image: DefaultCS2Image, SpawnpointImage: "registry.sxcs.de/spawnpoint/spawnpoint:sha-1234abcd",
 		VerifyStorageClass: DefaultVerifyStorageClass, VerifyTimeout: time.Minute,
-		VerifyCPU: resource.MustParse(DefaultVerifyCPU), VerifyMemory: resource.MustParse(DefaultVerifyMemory)}
+		VerifyCPU: resource.MustParse(DefaultVerifyCPU), VerifyMemory: resource.MustParse(DefaultVerifyMemory),
+		BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),
+		BuildMemoryRequest: resource.MustParse(DefaultBuildMemoryRequest),
+		BuildMemoryLimit:   resource.MustParse(DefaultBuildMemoryLimit)}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +121,14 @@ func TestBuildConfigValidate(t *testing.T) {
 		"no verify timeout":  func(c *BuildConfig) { c.VerifyTimeout = 0 },
 		"no cpu":             func(c *BuildConfig) { c.VerifyCPU = resource.Quantity{} },
 		"no memory":          func(c *BuildConfig) { c.VerifyMemory = resource.Quantity{} },
+		"no build cpu":       func(c *BuildConfig) { c.BuildCPURequest = resource.Quantity{} },
+		"no build memory":    func(c *BuildConfig) { c.BuildMemoryRequest = resource.Quantity{} },
+		"build mem limit < request": func(c *BuildConfig) {
+			c.BuildMemoryLimit = resource.MustParse("512Mi")
+		},
+		"build cpu limit < request": func(c *BuildConfig) {
+			c.BuildCPULimit = resource.MustParse("100m")
+		},
 	} {
 		bad := ok
 		mutate(&bad)
@@ -215,7 +226,11 @@ case "$FAKE_MODE:$kind" in
   delta-ok:*) install ;;
   delta-denied:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
   delta-denied:full) install ;;
-  delta-fail:delta) echo "Error! something else" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
+  delta-fail:delta)
+    echo "Error! something else" >>"$SPAWNPOINT_STEAM_LOG"
+    echo "App '730' state is 0x606 after update job" >>"$SPAWNPOINT_STEAM_LOG"
+    echo "fake stderr line" >>"$SPAWNPOINT_STEAM_STDERR_LOG"
+    exit 8 ;;
   full-fail:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
   full-fail:full) exit 5 ;;
 esac`
@@ -232,13 +247,17 @@ esac`
 		wantMsg      string
 		wantCalls    string
 		wantManifest bool
+		wantOut      []string // substrings of the script's output
+		wantNotOut   []string
 	}{
 		{name: "stale state is reset and delta succeeds", mode: modeDeltaOK, manifest: stale, wantCode: 0,
 			wantMsg: "buildid 123 installed via DeltaUpdate (steamcmd exit codes: delta=0)",
 			// The step saw StateFlags 4 in the existing manifest.
 			wantCalls: calledDelta, wantManifest: true},
 		{name: "healthy manifest is left alone", mode: modeDeltaOK, manifest: good, wantCode: 0,
-			wantMsg: "via DeltaUpdate", wantCalls: calledDelta, wantManifest: true},
+			wantMsg: "via DeltaUpdate", wantCalls: calledDelta, wantManifest: true,
+			wantOut:    []string{`steamcmd manifest (DeltaUpdate): "buildid"`},
+			wantNotOut: []string{"steamcmd content_log", "steamcmd stderr"}},
 		{name: "fresh install without manifest", mode: modeDeltaOK, wantCode: 0,
 			wantMsg: "via DeltaUpdate", wantCalls: "full \n", wantManifest: true},
 		{name: "delta access denied falls back to full install", mode: "delta-denied", manifest: stale, wantCode: 0,
@@ -246,7 +265,17 @@ esac`
 			wantCalls: "delta 4\nfull \n", wantManifest: true},
 		{name: "delta failure without access denied does not fall back", mode: modeDeltaFail, manifest: stale,
 			steamLog: oldDenied, wantCode: 1, wantMsg: "download step failed with exit code 8 (delta=8, delta update, no 'Access Denied'",
-			wantCalls: calledDelta, wantManifest: true},
+			wantCalls: calledDelta, wantManifest: true,
+			wantOut: []string{
+				"steamcmd content_log: Error! something else",
+				"steamcmd content_log: App '730' state is 0x606 after update job",
+				"steamcmd stderr: fake stderr line",
+				`steamcmd manifest (DeltaUpdate): "StateFlags"`,
+				`steamcmd manifest (DeltaUpdate): "buildid"`,
+				`steamcmd manifest (DeltaUpdate): "UpdateResult"`,
+			},
+			// Lines of an earlier run are not repeated.
+			wantNotOut: []string{"steamcmd content_log: Failed to get manifest request code"}},
 		{name: "access denied from an earlier run is ignored", mode: modeDeltaFail, manifest: good,
 			steamLog: oldDenied, wantCode: 1, wantMsg: "no full install", wantCalls: calledDelta, wantManifest: true},
 		{name: "full install failure fails", mode: "full-fail", manifest: stale, wantCode: 1,
@@ -274,7 +303,8 @@ esac`
 			cmd.Env = append(os.Environ(),
 				"SPAWNPOINT_APP_ID=730", "SPAWNPOINT_BRANCH=public", "SPAWNPOINT_BUILD_ID=123",
 				"SPAWNPOINT_INSTALL_DIR="+game, "SPAWNPOINT_TERMINATION_LOG="+termLog,
-				"SPAWNPOINT_STEAM_LOG="+steamLog, "FAKE_MODE="+tc.mode)
+				"SPAWNPOINT_STEAM_LOG="+steamLog, "SPAWNPOINT_STEAM_STDERR_LOG="+filepath.Join(dir, "stderr.txt"),
+				"FAKE_MODE="+tc.mode)
 			out, err := cmd.CombinedOutput()
 			code := 0
 			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -290,6 +320,16 @@ esac`
 				t.Fatalf("termination message %q does not contain %q", msg, tc.wantMsg)
 			}
 			calls, _ := os.ReadFile(filepath.Join(game, "calls"))
+			for _, want := range tc.wantOut {
+				if !strings.Contains(string(out), want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+			for _, not := range tc.wantNotOut {
+				if strings.Contains(string(out), not) {
+					t.Errorf("output contains %q:\n%s", not, out)
+				}
+			}
 			if string(calls) != tc.wantCalls {
 				t.Fatalf("download calls %q, want %q", calls, tc.wantCalls)
 			}
@@ -322,5 +362,38 @@ func TestDownloadPath(t *testing.T) {
 		if got := downloadPath(msg); got != want {
 			t.Errorf("downloadPath(%q) = %q, want %q", msg, got, want)
 		}
+	}
+}
+
+func TestDefaultBuildPlacement(t *testing.T) {
+	if got, err := ParseTolerations(DefaultBuildTolerations); err != nil || got != nil {
+		t.Fatalf("default build tolerations = %v, %v; want none", got, err)
+	}
+	got, err := ParseTolerations(DefaultVerifyTolerations)
+	if err != nil || len(got) != 1 || got[0].Key != "sxcs.de/workload" || got[0].Value != "gameserver" {
+		t.Fatalf("default verify tolerations = %v, %v", got, err)
+	}
+	sel, err := ParseNodeSelector(DefaultVerifyNodeSelector)
+	if err != nil || sel["sxcs.de/workload"] != "gameserver" {
+		t.Fatalf("default verify node selector = %v, %v", sel, err)
+	}
+}
+
+func TestBuildResources(t *testing.T) {
+	c := BuildConfig{
+		BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),
+		BuildMemoryRequest: resource.MustParse(DefaultBuildMemoryRequest),
+		BuildMemoryLimit:   resource.MustParse(DefaultBuildMemoryLimit),
+	}
+	r := c.buildResources()
+	if r.Requests.Cpu().String() != "500m" || r.Requests.Memory().String() != "1Gi" || r.Limits.Memory().String() != "2Gi" {
+		t.Fatalf("resources = %v", r)
+	}
+	if _, ok := r.Limits[corev1.ResourceCPU]; ok {
+		t.Error("no CPU limit by default")
+	}
+	c.BuildCPULimit = resource.MustParse("2")
+	if lim := c.buildResources().Limits; lim.Cpu().String() != "2" {
+		t.Errorf("cpu limit = %s", lim.Cpu())
 	}
 }

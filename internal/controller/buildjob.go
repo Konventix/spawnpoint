@@ -123,6 +123,10 @@ const (
 //     manifest request codes), run a full install: remove the app manifest, steamapps/downloading
 //     and steamapps/temp and run the download step again. The manifest is removed in no other case,
 //     because steamcmd deletes the game files of a directory without one (spec section 8).
+//     After each attempt the StateFlags, UpdateResult, buildid and TargetBuildID lines of the app
+//     manifest go to stdout; after a failed attempt also the last 40 new lines of the content log
+//     and of stderr.txt (SPAWNPOINT_STEAM_STDERR_LOG), prefixed "steamcmd content_log: " and
+//     "steamcmd stderr: ", because they are lost with the container.
 //  4. Check the installed buildid in the app manifest.
 //
 // Failures write a one-line reason to the termination message, which the controller copies into
@@ -147,6 +151,30 @@ download() {
 steps="$SPAWNPOINT_INSTALL_DIR/steamapps"
 manifest="$steps/appmanifest_${SPAWNPOINT_APP_ID}.acf"
 steamlog="${SPAWNPOINT_STEAM_LOG:-${HOME:-/home/steam}/Steam/logs/content_log.txt}"
+steamerr="${SPAWNPOINT_STEAM_STDERR_LOG:-${HOME:-/home/steam}/Steam/logs/stderr.txt}"
+# Diagnostics for the Job log: steamcmd's logs live in the container and are lost with it. Only
+# lines added during this attempt, prefixed so they are greppable. Nothing of the login or env.
+lines_of() { if [ -f "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
+dump_log() {
+  [ -f "$2" ] || return 0
+  tail -n +"$(($3 + 1))" "$2" | tail -n 40 | sed "s/^/$1: /"
+}
+manifest_info() {
+  if [ -f "$manifest" ]; then
+    grep -E '^[[:space:]]*"(StateFlags|UpdateResult|buildid|TargetBuildID)"' "$manifest" \
+      | sed -e 's/^[[:space:]]*//' -e "s/^/steamcmd manifest ($1): /" || true
+  else
+    echo "steamcmd manifest ($1): $manifest not present"
+  fi
+}
+after_attempt() {
+  manifest_info "$1"
+  if [ "$2" -ne 0 ]; then
+    echo "steamcmd $1 attempt failed with exit code $2; last 40 new log lines follow"
+    dump_log "steamcmd content_log" "$steamlog" "$logskip"
+    dump_log "steamcmd stderr" "$steamerr" "$errskip"
+  fi
+}
 acf_value() { sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*\"\([0-9]*\)\".*\$/\1/p" "$manifest" | head -n 1; }
 if [ -f "$manifest" ]; then
   state="$(acf_value StateFlags)"
@@ -159,19 +187,23 @@ if [ -f "$manifest" ]; then
   fi
 fi
 path=` + DownloadPathDelta + `
-logskip=0
-[ -f "$steamlog" ] && logskip="$(wc -l <"$steamlog")"
+logskip="$(lines_of "$steamlog")"
+errskip="$(lines_of "$steamerr")"
 download
 rc=$?
 codes="delta=$rc"
+after_attempt "$path" "$rc"
 if [ "$rc" -ne 0 ]; then
   if [ -f "$steamlog" ] && tail -n +"$((logskip + 1))" "$steamlog" | grep -q "Access Denied"; then
     echo "delta update failed with exit code $rc and 'Access Denied' in the content log; falling back to a full install"
     rm -rf "$manifest" "$steps/downloading" "$steps/temp"
     path=` + DownloadPathFull + `
+    logskip="$(lines_of "$steamlog")"
+    errskip="$(lines_of "$steamerr")"
     download
     rc=$?
     codes="$codes full=$rc"
+    after_attempt "$path" "$rc"
     [ "$rc" -eq 0 ] || fail "download step failed ($codes, path $path)" 1
   else
     fail "download step failed with exit code $rc ($codes, delta update, no 'Access Denied' in the content log, no full install)" 1
@@ -251,6 +283,7 @@ func newBuildJob(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig) *batchv1.Job
 							{Name: "SPAWNPOINT_BUILD_ID", Value: gb.Spec.BuildID},
 							{Name: "SPAWNPOINT_INSTALL_DIR", Value: installDir},
 						},
+						Resources:                cfg.buildResources(),
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: new(false),

@@ -90,6 +90,15 @@ dashboards therefore aggregate gauges with `max`, counters (only the leader coun
   `agones-controller` (port `http`, `/metrics`) in `infrastructure/observability/` would do; nothing
   in Spawnpoint depends on it.
 
+### Build and verification placement
+
+The build Job (steamcmd download, tens of GB) runs without toleration and node selector, so it never
+lands on the tainted game server node, and has resources (`controller.build.resources`: requests
+500m/1Gi, memory limit 2Gi, no CPU limit). The verification test pod runs on the game server node
+(`controller.verify.*`), because CS2 needs AVX. A build Job stuck `Pending` means no other node
+fits its requests; do not add the game server toleration to fix it (incident 2026-10-05: node
+reboot during a build there). Spec §6.3.
+
 ## 2. Metrics
 
 Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's

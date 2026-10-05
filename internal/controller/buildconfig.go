@@ -33,10 +33,20 @@ const (
 	DefaultVolumeSnapshotClass = "csi-rbd-snap"
 	// DefaultSteamCMDImage is joedwards32/cs2 pinned by digest (the digest the prototype fleet runs,
 	// still the "latest" tag on Docker Hub as of 2026-10-05). It ships steamcmd and runs as uid 1000.
-	DefaultSteamCMDImage    = "docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6"
-	DefaultBuildTolerations = "sxcs.de/workload=gameserver:NoSchedule"
+	DefaultSteamCMDImage = "docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6"
+	// DefaultBuildTolerations is empty: the build Job must not land on the tainted game server node
+	// (spec §6.3).
+	DefaultBuildTolerations = ""
 	DefaultBuildJobDeadline = 3 * time.Hour
 	DefaultSnapshotTimeout  = 30 * time.Minute
+	// Resources of the build container. CPU has no limit by default: a download should not be
+	// throttled hard, but it must not starve other pods either, so memory is capped.
+	DefaultBuildCPURequest    = "500m"
+	DefaultBuildMemoryRequest = "1Gi"
+	DefaultBuildMemoryLimit   = "2Gi"
+	// Placement of the verification test pod: the game server node (CS2 needs AVX).
+	DefaultVerifyNodeSelector = "sxcs.de/workload=gameserver"
+	DefaultVerifyTolerations  = "sxcs.de/workload=gameserver:NoSchedule"
 	// DefaultCS2Image is the game server image of the test pod, the same pinned image the build
 	// Job uses. The embedded entry.sh must match it.
 	DefaultCS2Image = DefaultSteamCMDImage
@@ -63,9 +73,20 @@ type BuildConfig struct {
 	// DownloadScript replaces the steamcmd download step of the build Job (a POSIX shell snippet).
 	// Only for tests and kind; the buildid check after it always runs. Empty means steamcmd.
 	DownloadScript string
-	// NodeSelector and Tolerations are set on the build Job's pod.
+	// NodeSelector and Tolerations are set on the build Job's pod. By default both are empty, so
+	// the Job never runs on the tainted game server node.
 	NodeSelector map[string]string
 	Tolerations  []corev1.Toleration
+	// BuildCPURequest, BuildMemoryRequest and BuildMemoryLimit are the resources of the build
+	// container. BuildCPULimit is optional: zero means no CPU limit.
+	BuildCPURequest    resource.Quantity
+	BuildMemoryRequest resource.Quantity
+	BuildMemoryLimit   resource.Quantity
+	BuildCPULimit      resource.Quantity
+	// VerifyNodeSelector and VerifyTolerations are set on the verification test pod, which must run
+	// on the game server node (AVX).
+	VerifyNodeSelector map[string]string
+	VerifyTolerations  []corev1.Toleration
 	// JobDeadline is the Job's activeDeadlineSeconds.
 	JobDeadline time.Duration
 	// SnapshotTimeout is how long a snapshot may take to become readyToUse before the build fails.
@@ -128,6 +149,18 @@ func (c BuildConfig) Validate() error {
 	}
 	if c.SnapshotTimeout <= 0 {
 		errs = append(errs, "snapshot timeout must be positive")
+	}
+	if c.BuildCPURequest.Sign() <= 0 {
+		errs = append(errs, "build cpu request must be positive")
+	}
+	if c.BuildMemoryRequest.Sign() <= 0 {
+		errs = append(errs, "build memory request must be positive")
+	}
+	if c.BuildMemoryLimit.Sign() > 0 && c.BuildMemoryLimit.Cmp(c.BuildMemoryRequest) < 0 {
+		errs = append(errs, "build memory limit must not be below the request")
+	}
+	if c.BuildCPULimit.Sign() > 0 && c.BuildCPULimit.Cmp(c.BuildCPURequest) < 0 {
+		errs = append(errs, "build cpu limit must not be below the request")
 	}
 	errs = append(errs, checkImage("cs2", c.CS2Image)...)
 	errs = append(errs, checkImage("spawnpoint", c.SpawnpointImage)...)
@@ -232,4 +265,22 @@ func ParseTolerations(s string) ([]corev1.Toleration, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// buildResources returns the resource requirements of the build container.
+func (c BuildConfig) buildResources() corev1.ResourceRequirements {
+	r := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    c.BuildCPURequest,
+			corev1.ResourceMemory: c.BuildMemoryRequest,
+		},
+		Limits: corev1.ResourceList{},
+	}
+	if c.BuildMemoryLimit.Sign() > 0 {
+		r.Limits[corev1.ResourceMemory] = c.BuildMemoryLimit
+	}
+	if c.BuildCPULimit.Sign() > 0 {
+		r.Limits[corev1.ResourceCPU] = c.BuildCPULimit
+	}
+	return r
 }

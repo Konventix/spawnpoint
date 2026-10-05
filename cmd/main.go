@@ -123,7 +123,8 @@ func main() {
 		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
 			"The manager caches only this namespace.")
 	var buildCfg controller.BuildConfig
-	var buildNodeSelector, buildTolerations, imagePullSecrets string
+	var buildNodeSelector, buildTolerations, verifyNodeSelector, verifyTolerations, imagePullSecrets string
+	var buildCPURequest, buildMemoryRequest, buildMemoryLimit, buildCPULimit string
 	flag.StringVar(&buildCfg.GoldenPVC, "golden-pvc", controller.DefaultGoldenPVC, "Golden PVC the build Job updates.")
 	flag.StringVar(&buildCfg.VolumeSnapshotClass, "volume-snapshot-class", controller.DefaultVolumeSnapshotClass,
 		"VolumeSnapshotClass of the build snapshots.")
@@ -132,12 +133,27 @@ func main() {
 	flag.StringVar(&buildCfg.DownloadScript, "build-download-script", "",
 		"Shell snippet that replaces the steamcmd download in the build Job (tests and kind only). "+
 			"The buildid check always runs afterwards.")
-	flag.StringVar(&buildNodeSelector, "build-node-selector", "", "Node selector of the build pod: key=value,...")
+	flag.StringVar(&buildNodeSelector, "build-node-selector", "",
+		"Node selector of the build Job's pod: key=value,... Empty by default: builds must not compete with "+
+			"matches on the game server node.")
+	flag.StringVar(&buildCPURequest, "build-cpu-request", controller.DefaultBuildCPURequest,
+		"CPU request of the build container.")
+	flag.StringVar(&buildMemoryRequest, "build-memory-request", controller.DefaultBuildMemoryRequest,
+		"Memory request of the build container.")
+	flag.StringVar(&buildMemoryLimit, "build-memory-limit", controller.DefaultBuildMemoryLimit,
+		"Memory limit of the build container.")
+	flag.StringVar(&buildCPULimit, "build-cpu-limit", "",
+		"CPU limit of the build container. Empty (default) means no CPU limit: the download should not be throttled.")
+	flag.StringVar(&verifyNodeSelector, "verify-node-selector", controller.DefaultVerifyNodeSelector,
+		"Node selector of the verification test pod: key=value,... It must run on the game server node (CS2 needs AVX).")
+	flag.StringVar(&verifyTolerations, "verify-tolerations", controller.DefaultVerifyTolerations,
+		"Tolerations of the verification test pod: key[=value][:Effect],...")
 	flag.StringVar(&imagePullSecrets, "image-pull-secrets", "",
 		"Controller: Secrets (name,name,... in --namespace) the pods it creates with the Spawnpoint image get as "+
 			"imagePullSecrets: the verification pod and the game server pods.")
 	flag.StringVar(&buildTolerations, "build-tolerations", controller.DefaultBuildTolerations,
-		"Tolerations of the build pod: key[=value][:Effect],...")
+		"Tolerations of the build Job's pod: key[=value][:Effect],... "+
+			"Empty by default (the Job stays off the tainted game server node).")
 	flag.DurationVar(&buildCfg.JobDeadline, "build-job-deadline", controller.DefaultBuildJobDeadline,
 		"activeDeadlineSeconds of the build Job.")
 	flag.DurationVar(&buildCfg.SnapshotTimeout, "snapshot-timeout", controller.DefaultSnapshotTimeout,
@@ -327,6 +343,32 @@ func main() {
 	if buildCfg.Tolerations, err = controller.ParseTolerations(buildTolerations); err != nil {
 		setupLog.Error(err, "Invalid --build-tolerations")
 		os.Exit(2)
+	}
+	if buildCfg.VerifyNodeSelector, err = controller.ParseNodeSelector(verifyNodeSelector); err != nil {
+		setupLog.Error(err, "Invalid --verify-node-selector")
+		os.Exit(2)
+	}
+	if buildCfg.VerifyTolerations, err = controller.ParseTolerations(verifyTolerations); err != nil {
+		setupLog.Error(err, "Invalid --verify-tolerations")
+		os.Exit(2)
+	}
+	for _, q := range []struct {
+		flag, value string
+		dst         *resource.Quantity
+		optional    bool
+	}{
+		{"build-cpu-request", buildCPURequest, &buildCfg.BuildCPURequest, false},
+		{"build-memory-request", buildMemoryRequest, &buildCfg.BuildMemoryRequest, false},
+		{"build-memory-limit", buildMemoryLimit, &buildCfg.BuildMemoryLimit, false},
+		{"build-cpu-limit", buildCPULimit, &buildCfg.BuildCPULimit, true},
+	} {
+		if q.optional && q.value == "" {
+			continue
+		}
+		if *q.dst, err = resource.ParseQuantity(q.value); err != nil {
+			setupLog.Error(err, "Invalid --"+q.flag)
+			os.Exit(2)
+		}
 	}
 	if buildCfg.VerifyCPU, err = resource.ParseQuantity(verifyCPU); err != nil {
 		setupLog.Error(err, "Invalid --verify-cpu")
