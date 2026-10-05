@@ -20,6 +20,7 @@ make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-h
                    # StorageClasses ceph-rbd/ceph-rbd-retain, VolumeSnapshotClass csi-rbd-snap,
                    # tainted gameserver node, namespace cs2
 make kind-smoke    # golden PVC -> snapshot -> clone in an Agones GameServer
+make kind-build-smoke  # GameBuild controller (local binary, fake steamcmd) -> Verifying with snapshot
 make kind-down
 make test-e2e      # e2e against the kind cluster
 ```
