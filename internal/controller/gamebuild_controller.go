@@ -209,19 +209,26 @@ func (r *GameBuildReconciler) observeJob(ctx context.Context, gb *spawnpointv1al
 	finished, cond := jobFinished(job)
 	switch finished {
 	case batchv1.JobComplete:
+		downloadMsg := fmt.Sprintf("build job %s installed buildid %s", job.Name, gb.Spec.BuildID)
+		// Best effort: the pods may already be gone, then the path is simply not named.
+		if detail, err := r.terminationMessage(ctx, job, 0); err == nil {
+			if path := downloadPath(detail); path != "" {
+				downloadMsg += " via " + path
+			}
+		}
 		changed, err := r.patchStatus(ctx, gb, func(s *spawnpointv1alpha1.GameBuildStatus) {
 			s.Phase = spawnpointv1alpha1.GameBuildPhaseSnapshotting
 			s.JobName = job.Name
 			setStartedAt(s, job)
 			r.setCondition(gb, s, spawnpointv1alpha1.GameBuildConditionDownloaded, metav1.ConditionTrue,
-				ReasonJobSucceeded, fmt.Sprintf("build job %s installed buildid %s", job.Name, gb.Spec.BuildID))
+				ReasonJobSucceeded, downloadMsg)
 		})
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if changed {
 			r.Recorder.Eventf(gb, job, corev1.EventTypeNormal, EventDownloaded, "Download",
-				"Build job %s installed buildid %s", job.Name, gb.Spec.BuildID)
+				"%s", downloadMsg)
 		}
 		return r.reconcileSnapshot(ctx, gb)
 
@@ -230,7 +237,7 @@ func (r *GameBuildReconciler) observeJob(ctx context.Context, gb *spawnpointv1al
 		msg := fmt.Sprintf("build job %s failed: %s: %s", job.Name, cond.Reason, cond.Message)
 		if jobFailedOnBuildIDMismatch(cond) {
 			reason = ReasonBuildIDMismatch
-			detail, err := r.terminationMessage(ctx, job)
+			detail, err := r.terminationMessage(ctx, job, exitBuildIDMismatch)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -406,9 +413,20 @@ func olderThan(a, b *spawnpointv1alpha1.GameBuild) bool {
 	return a.Name < b.Name
 }
 
-// terminationMessage returns the termination message of the build container that failed with the
-// buildid mismatch exit code. The message comes from our own build script and holds no secrets.
-func (r *GameBuildReconciler) terminationMessage(ctx context.Context, job *batchv1.Job) (string, error) {
+// downloadPath extracts the download path ("DeltaUpdate" or "FullInstall") from the build
+// container's termination message, or "" if it names none.
+func downloadPath(msg string) string {
+	for _, p := range []string{DownloadPathFull, DownloadPathDelta} {
+		if strings.Contains(msg, " via "+p) {
+			return p
+		}
+	}
+	return ""
+}
+
+// terminationMessage returns the termination message of the build container that terminated with
+// the given exit code. The message comes from our own build script and holds no secrets.
+func (r *GameBuildReconciler) terminationMessage(ctx context.Context, job *batchv1.Job, exitCode int32) (string, error) {
 	pods := &corev1.PodList{}
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(job.Namespace),
 		client.MatchingLabels{jobNameLabel: job.Name}); err != nil {
@@ -417,7 +435,7 @@ func (r *GameBuildReconciler) terminationMessage(ctx context.Context, job *batch
 	for _, pod := range pods.Items {
 		for _, cs := range pod.Status.ContainerStatuses {
 			t := cs.State.Terminated
-			if cs.Name != buildContainer || t == nil || t.ExitCode != exitBuildIDMismatch {
+			if cs.Name != buildContainer || t == nil || t.ExitCode != exitCode {
 				continue
 			}
 			msg := strings.TrimSpace(t.Message)

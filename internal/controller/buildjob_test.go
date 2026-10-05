@@ -18,6 +18,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,5 +183,144 @@ printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"buildid"\t\t"%s"\n}\n' "$SPAWNPOINT
 				t.Fatal("download step did not stop at the first error")
 			}
 		})
+	}
+}
+
+const (
+	modeDeltaOK   = "delta-ok"
+	modeDeltaFail = "delta-fail"
+	calledDelta   = "delta 4\n"
+)
+
+// TestBuildScriptFallback runs the script with a fake steamcmd step that behaves like the real one
+// (delta update fails with exit 8 and "Access Denied" in the content log) and checks the stale
+// state reset, the delta/full-install decision and that the manifest is only ever removed by the
+// fallback.
+func TestBuildScriptFallback(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	const manifestFmt = "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"StateFlags\"\t\t\"%s\"\n\t\"buildid\"\t\t\"%s\"\n\t\"UpdateResult\"\t\t\"%s\"\n}\n"
+	// The fake step logs every call to $SPAWNPOINT_INSTALL_DIR/calls: "delta" if the manifest
+	// existed, "full" if not (as for steamcmd), plus the StateFlags it saw. Behaviour is chosen by
+	// FAKE_MODE.
+	const fake = `m="$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_$SPAWNPOINT_APP_ID.acf"
+if [ -f "$m" ]; then kind=delta; else kind=full; fi
+echo "$kind $(sed -n 's/.*"StateFlags"[^"]*"\([0-9]*\)".*/\1/p' "$m" 2>/dev/null)" >>"$SPAWNPOINT_INSTALL_DIR/calls"
+install() {
+  mkdir -p "$SPAWNPOINT_INSTALL_DIR/steamapps"
+  printf '"AppState"\n{\n\t"StateFlags"\t\t"4"\n\t"buildid"\t\t"123"\n\t"UpdateResult"\t\t"0"\n}\n' >"$m"
+}
+case "$FAKE_MODE:$kind" in
+  delta-ok:*) install ;;
+  delta-denied:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
+  delta-denied:full) install ;;
+  delta-fail:delta) echo "Error! something else" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
+  full-fail:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
+  full-fail:full) exit 5 ;;
+esac`
+	stale := fmt.Sprintf(manifestFmt, "6", "100", "6")
+	good := fmt.Sprintf(manifestFmt, "4", "100", "0")
+	// A content log line from an earlier run must not trigger the fallback.
+	oldDenied := "Failed to get manifest request code, 'Access Denied'\n"
+	tests := []struct {
+		name         string
+		mode         string
+		manifest     string // initial manifest, "" for none
+		steamLog     string
+		wantCode     int
+		wantMsg      string
+		wantCalls    string
+		wantManifest bool
+	}{
+		{name: "stale state is reset and delta succeeds", mode: modeDeltaOK, manifest: stale, wantCode: 0,
+			wantMsg: "buildid 123 installed via DeltaUpdate (steamcmd exit codes: delta=0)",
+			// The step saw StateFlags 4 in the existing manifest.
+			wantCalls: calledDelta, wantManifest: true},
+		{name: "healthy manifest is left alone", mode: modeDeltaOK, manifest: good, wantCode: 0,
+			wantMsg: "via DeltaUpdate", wantCalls: calledDelta, wantManifest: true},
+		{name: "fresh install without manifest", mode: modeDeltaOK, wantCode: 0,
+			wantMsg: "via DeltaUpdate", wantCalls: "full \n", wantManifest: true},
+		{name: "delta access denied falls back to full install", mode: "delta-denied", manifest: stale, wantCode: 0,
+			wantMsg:   "buildid 123 installed via FullInstall (steamcmd exit codes: delta=8 full=0)",
+			wantCalls: "delta 4\nfull \n", wantManifest: true},
+		{name: "delta failure without access denied does not fall back", mode: modeDeltaFail, manifest: stale,
+			steamLog: oldDenied, wantCode: 1, wantMsg: "download step failed with exit code 8 (delta=8, delta update, no 'Access Denied'",
+			wantCalls: calledDelta, wantManifest: true},
+		{name: "access denied from an earlier run is ignored", mode: modeDeltaFail, manifest: good,
+			steamLog: oldDenied, wantCode: 1, wantMsg: "no full install", wantCalls: calledDelta, wantManifest: true},
+		{name: "full install failure fails", mode: "full-fail", manifest: stale, wantCode: 1,
+			wantMsg: "download step failed (delta=8 full=5, path FullInstall)", wantCalls: "delta 4\nfull \n", wantManifest: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			game := filepath.Join(dir, "game")
+			steamLog := filepath.Join(dir, "content_log.txt")
+			if err := os.MkdirAll(filepath.Join(game, "steamapps", "downloading"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(steamLog, []byte(tc.steamLog), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			manifestPath := filepath.Join(game, "steamapps", "appmanifest_730.acf")
+			if tc.manifest != "" {
+				if err := os.WriteFile(manifestPath, []byte(tc.manifest), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			termLog := filepath.Join(dir, "termination-log")
+			cmd := exec.Command("sh", "-c", buildScript(fake))
+			cmd.Env = append(os.Environ(),
+				"SPAWNPOINT_APP_ID=730", "SPAWNPOINT_BRANCH=public", "SPAWNPOINT_BUILD_ID=123",
+				"SPAWNPOINT_INSTALL_DIR="+game, "SPAWNPOINT_TERMINATION_LOG="+termLog,
+				"SPAWNPOINT_STEAM_LOG="+steamLog, "FAKE_MODE="+tc.mode)
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+				code = exitErr.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code %d, want %d; output:\n%s", code, tc.wantCode, out)
+			}
+			msg, _ := os.ReadFile(termLog)
+			if !strings.Contains(string(msg), tc.wantMsg) {
+				t.Fatalf("termination message %q does not contain %q", msg, tc.wantMsg)
+			}
+			calls, _ := os.ReadFile(filepath.Join(game, "calls"))
+			if string(calls) != tc.wantCalls {
+				t.Fatalf("download calls %q, want %q", calls, tc.wantCalls)
+			}
+			_, statErr := os.Stat(manifestPath)
+			if (statErr == nil) != tc.wantManifest {
+				t.Fatalf("manifest exists = %v, want %v", statErr == nil, tc.wantManifest)
+			}
+			if tc.mode == modeDeltaFail {
+				// Never deleted outside the fallback, and the reset kept everything else.
+				b, _ := os.ReadFile(manifestPath)
+				if !strings.Contains(string(b), `"buildid"`) || !strings.Contains(string(b), `"100"`) {
+					t.Fatalf("manifest content lost: %q", b)
+				}
+			}
+			if tc.mode != "delta-denied" && tc.mode != "full-fail" {
+				if _, err := os.Stat(filepath.Join(game, "steamapps", "downloading")); err != nil {
+					t.Fatal("steamapps/downloading must only be removed by the full-install fallback")
+				}
+			}
+		})
+	}
+}
+
+func TestDownloadPath(t *testing.T) {
+	for msg, want := range map[string]string{
+		"buildid 1 installed via FullInstall (steamcmd exit codes: delta=8 full=0)": DownloadPathFull,
+		"buildid 1 installed via DeltaUpdate (steamcmd exit codes: delta=0)":        DownloadPathDelta,
+		"buildid 1 installed": "",
+	} {
+		if got := downloadPath(msg); got != want {
+			t.Errorf("downloadPath(%q) = %q, want %q", msg, got, want)
+		}
 	}
 }
