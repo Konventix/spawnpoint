@@ -545,7 +545,9 @@ paths:
         switch via `activeBuild` of `GET /v1/templates/{name}`.
 
         * The build must be `Verified`, else `409`, type `.../build-not-verified`. Any verified
-          build may be promoted, including an older one (rollback).
+          build may be promoted, including an older one (rollback). A verified build that is being
+          deleted (build retention) or whose game files snapshot is missing or not ready is not
+          promotable either: also `409`, type `.../build-not-verified`.
         * The template must have `buildPolicy: manual`, else `409`, type
           `.../template-not-manual` (with `auto` the controller always follows the newest verified
           build).

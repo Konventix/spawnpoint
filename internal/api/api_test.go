@@ -270,6 +270,7 @@ func TestBuilds(t *testing.T) {
 func TestPromote(t *testing.T) {
 	h := newHarness(t)
 	createBuild(t, "301", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-301", true)
 	createBuild(t, "302", spawnpointv1alpha1.GameBuildPhaseVerifying, nil)
 	createTemplate(t, "tpl-promote", manual(""))
 	createTemplate(t, "tpl-promote-auto")
@@ -304,6 +305,48 @@ func TestPromote(t *testing.T) {
 		http.StatusUnprocessableEntity, ptValidation.name)
 	h.expect(h.do(http.MethodPost, "/v1/builds/cs2-301/promote", map[string]any{}),
 		http.StatusUnprocessableEntity, ptValidation.name)
+}
+
+// TestPromoteUnpromotableBuild: a Verified build whose snapshot is missing or not ready, or that is
+// being deleted (build retention), is answered 409 build-not-verified and the template stays.
+func TestPromoteUnpromotableBuild(t *testing.T) {
+	h := newHarness(t)
+	createTemplate(t, "tpl-unpromotable", manual(""))
+	createBuild(t, "311", spawnpointv1alpha1.GameBuildPhaseVerified, nil) // no snapshot
+	createBuild(t, "312", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-312", false)
+	createBuild(t, "313", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-313", true)
+	// cs2-313 is being deleted; a finalizer holds it.
+	gb := &spawnpointv1alpha1.GameBuild{}
+	key := client.ObjectKey{Namespace: testNamespace, Name: "cs2-313"}
+	if err := k8s.Get(ctx(), key, gb); err != nil {
+		t.Fatal(err)
+	}
+	gb.Finalizers = []string{"spawnpoint.sxcs.de/test"}
+	if err := k8s.Update(ctx(), gb); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := k8s.Get(ctx(), key, gb); err == nil {
+			gb.Finalizers = nil
+			_ = k8s.Update(ctx(), gb)
+		}
+	})
+	if err := k8s.Delete(ctx(), gb); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{"cs2-311", "cs2-312", "cs2-313"} {
+		resp := h.do(http.MethodPost, "/v1/builds/"+b+"/promote", map[string]any{"template": "tpl-unpromotable"})
+		h.expect(resp, http.StatusConflict, ptBuildNotVerified.name)
+	}
+	tpl := &spawnpointv1alpha1.ServerTemplate{}
+	if err := k8s.Get(ctx(), client.ObjectKey{Namespace: testNamespace, Name: "tpl-unpromotable"}, tpl); err != nil {
+		t.Fatal(err)
+	}
+	if tpl.Spec.PromotedBuild != "" {
+		t.Fatalf("promotedBuild %q", tpl.Spec.PromotedBuild)
+	}
 }
 
 // TestPromoteGameMismatch uses a fake client: the CRDs only know the game cs2 so far.

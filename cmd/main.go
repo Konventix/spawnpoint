@@ -567,10 +567,11 @@ func main() {
 	}
 	if buildRetentionKeep > 0 {
 		if err := (&controller.BuildRetentionReconciler{
-			Client:   mgr.GetClient(),
-			Recorder: mgr.GetEventRecorder("buildretention-controller"),
-			Keep:     buildRetentionKeep,
-			Grace:    buildRetentionGrace,
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Recorder:  mgr.GetEventRecorder("buildretention-controller"),
+			Keep:      buildRetentionKeep,
+			Grace:     buildRetentionGrace,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "buildretention")
 			os.Exit(1)

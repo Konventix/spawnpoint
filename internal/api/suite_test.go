@@ -39,6 +39,7 @@ import (
 	"github.com/getkin/kin-openapi/routers/legacy"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -78,7 +79,7 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, spawnpointv1alpha1.AddToScheme, agonesv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, spawnpointv1alpha1.AddToScheme, agonesv1.AddToScheme, snapshotv1.AddToScheme} {
 		if err := add(testScheme); err != nil {
 			panic(err)
 		}
@@ -88,6 +89,8 @@ func run(m *testing.M) int {
 			filepath.Join("..", "..", "config", "crd", "bases"),
 			// GameServers for the token claim; Agones CRDs from agones.dev/agones v1.61.0.
 			filepath.Join("..", "..", "config", "crd", "external", "agones"),
+			// VolumeSnapshots for promote (the build's snapshot must be ready).
+			filepath.Join("..", "..", "config", "crd", "external", "external-snapshotter"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -430,6 +433,25 @@ func createBuild(t *testing.T, buildID string, phase spawnpointv1alpha1.GameBuil
 			t.Fatal(err)
 		}
 	}
+}
+
+// createSnapshot creates the VolumeSnapshot name (of a build) with status.readyToUse ready.
+func createSnapshot(t *testing.T, name string, ready bool) *snapshotv1.VolumeSnapshot {
+	t.Helper()
+	pvc := "golden"
+	snap := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Spec:       snapshotv1.VolumeSnapshotSpec{Source: snapshotv1.VolumeSnapshotSource{PersistentVolumeClaimName: &pvc}},
+	}
+	if err := k8s.Create(ctx(), snap); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(ctx(), snap) })
+	snap.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: &ready}
+	if err := k8s.Status().Update(ctx(), snap); err != nil {
+		t.Fatal(err)
+	}
+	return snap
 }
 
 func getLease(t *testing.T, name string) *spawnpointv1alpha1.ServerLease {

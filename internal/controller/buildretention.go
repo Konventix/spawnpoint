@@ -75,7 +75,10 @@ func init() {
 // status.finishedAt; builds in progress never.
 type BuildRetentionReconciler struct {
 	client.Client
-	Recorder events.EventRecorder
+	// APIReader re-reads the ServerTemplates past the cache right before a build is deleted, so a
+	// build promoted since the cache read is not deleted (spec §8 "Retention"). Nil means Client.
+	APIReader client.Reader
+	Recorder  events.EventRecorder
 	// Keep is how many Verified builds per game stay regardless of age. 0 disables the retention.
 	Keep int
 	// Grace is how long a finished build stays after status.finishedAt before it may go.
@@ -149,6 +152,12 @@ func (r *BuildRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			requeue = min(requeue, wait)
 			continue
 		}
+		if why, err := r.templateReference(ctx, b); err != nil {
+			return ctrl.Result{}, err
+		} else if why != "" {
+			log.V(1).Info("Keeping GameBuild referenced since the cache read", "gamebuild", b.Name, "reason", why)
+			continue
+		}
 		if err := r.deleteBuild(ctx, b); err != nil {
 			if apierrors.IsConflict(err) {
 				// The build changed since the cache read; decide again with fresh data.
@@ -197,6 +206,30 @@ func (r *BuildRetentionReconciler) referenced(ctx context.Context, ns string) (m
 		}
 	}
 	return keep, snapshots, nil
+}
+
+// templateReference re-reads the ServerTemplates past the cache and returns why one still refers
+// to b (active or promoted build), or "" if none does. The cache read in referenced may predate a
+// promotion (PUT /v1/templates/{name}/build); deleting the snapshot of a build that has just been
+// promoted would break the template.
+func (r *BuildRetentionReconciler) templateReference(ctx context.Context, b *spawnpointv1alpha1.GameBuild) (string, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	templates := &spawnpointv1alpha1.ServerTemplateList{}
+	if err := reader.List(ctx, templates, client.InNamespace(b.Namespace)); err != nil {
+		return "", err
+	}
+	for _, t := range templates.Items {
+		switch b.Name {
+		case t.Status.ActiveBuild:
+			return "active build of template " + t.Name, nil
+		case t.Spec.PromotedBuild:
+			return "promoted build of template " + t.Name, nil
+		}
+	}
+	return "", nil
 }
 
 // buildSnapshotName is the VolumeSnapshot of a build: status.snapshotName, or the build's name

@@ -25,10 +25,12 @@ package api
 // (token Secrets come under the same secrets get), and tokenreviews create: TokenReview is
 // cluster-scoped, so it is the one ClusterRole rule of the api role. The RCON password endpoint
 // (internal listener, spec §7, §9) adds secrets create for the immutable "<gameserver>-rcon"
-// Secrets (never update or delete: a stored password is never changed).
+// Secrets (never update or delete: a stored password is never changed). Promoting a build reads
+// its VolumeSnapshot (volumesnapshots get): only a build with a ready snapshot can be promoted.
 //
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=servertemplates,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=gamebuilds,verbs=get;list;watch
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,namespace=cs2,resources=volumesnapshots,verbs=get
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=serverleases,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",namespace=cs2,resources=secrets,verbs=get;create
 // +kubebuilder:rbac:groups="",namespace=cs2,resources=pods,verbs=get

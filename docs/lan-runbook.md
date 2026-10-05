@@ -334,7 +334,8 @@ kubectl -n cs2 get stpl cs2-competitive -o jsonpath='{.status.activeBuild}{"\n"}
 kubectl -n cs2 get gameservers -L spawnpoint.sxcs.de/gamebuild
 ```
 
-`promote` answers 409 `build-not-verified` until the build is `Verified`, 409 `template-not-manual`
+`promote` answers 409 `build-not-verified` until the build is `Verified` (also for a build the
+retention is deleting or whose VolumeSnapshot is missing or not ready), 409 `template-not-manual`
 if the template is not `manual`. If the build is `Failed`: SpawnpointBuildFailed; delete the GameBuild
 and the watcher recreates it. If the update is mandatory for the matches, keep one server slot free
 (`bufferSize` low) so the verification can run.

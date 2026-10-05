@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -118,6 +119,33 @@ func (s *Server) GetBuild(ctx context.Context, req gen.GetBuildRequestObject) (g
 	return gen.GetBuild200JSONResponse(toBuild(gb)), nil
 }
 
+// notPromotable returns why a Verified build cannot be promoted although its phase allows it: it is
+// being deleted (build retention, spec §8) or its VolumeSnapshot (status.snapshotName, else the
+// build's name) is missing, being deleted or not ready. "" means it can be promoted.
+func (s *Server) notPromotable(ctx context.Context, gb *spawnpointv1alpha1.GameBuild) (string, error) {
+	if !gb.DeletionTimestamp.IsZero() {
+		return "it is being deleted", nil
+	}
+	name := gb.Status.SnapshotName
+	if name == "" {
+		name = gb.Name
+	}
+	snap := &snapshotv1.VolumeSnapshot{}
+	if err := s.APIReader.Get(ctx, s.key(name), snap); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "its VolumeSnapshot " + name + " does not exist", nil
+		}
+		return "", err
+	}
+	switch {
+	case !snap.DeletionTimestamp.IsZero():
+		return "its VolumeSnapshot " + name + " is being deleted", nil
+	case snap.Status == nil || snap.Status.ReadyToUse == nil || !*snap.Status.ReadyToUse:
+		return "its VolumeSnapshot " + name + " is not ready", nil
+	}
+	return "", nil
+}
+
 // PromoteBuild makes a verified build the promoted build of a template with buildPolicy manual
 // (POST /v1/builds/{name}/promote). The template reconciler switches activeBuild.
 func (s *Server) PromoteBuild(ctx context.Context, req gen.PromoteBuildRequestObject) (gen.PromoteBuildResponseObject, error) {
@@ -149,6 +177,11 @@ func (s *Server) PromoteBuild(ctx context.Context, req gen.PromoteBuildRequestOb
 				gb.Name, toBuild(gb).Phase)), nil
 		case tpl.Spec.PromotedBuild == gb.Name:
 			return gen.PromoteBuild202JSONResponse(toTemplate(tpl)), nil
+		}
+		if reason, err := s.notPromotable(ctx, gb); err != nil {
+			return s.kubeError(ctx, err, "get build snapshot"), nil
+		} else if reason != "" {
+			return problem(ctx, ptBuildNotVerified, fmt.Sprintf("build %s cannot be promoted: %s", gb.Name, reason)), nil
 		}
 		before := tpl.DeepCopy()
 		tpl.Spec.PromotedBuild = gb.Name
