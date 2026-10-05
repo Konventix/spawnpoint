@@ -443,7 +443,7 @@ func createBuild(t *testing.T, buildID string, phase spawnpointv1alpha1.GameBuil
 }
 
 // createSnapshot creates the VolumeSnapshot name (of a build) with status.readyToUse ready.
-func createSnapshot(t *testing.T, name string, ready bool) *snapshotv1.VolumeSnapshot {
+func createSnapshot(t *testing.T, name string, ready bool) {
 	t.Helper()
 	pvc := "golden"
 	snap := &snapshotv1.VolumeSnapshot{
@@ -458,7 +458,6 @@ func createSnapshot(t *testing.T, name string, ready bool) *snapshotv1.VolumeSna
 	if err := k8s.Status().Update(ctx(), snap); err != nil {
 		t.Fatal(err)
 	}
-	return snap
 }
 
 func getLease(t *testing.T, name string) *spawnpointv1alpha1.ServerLease {
