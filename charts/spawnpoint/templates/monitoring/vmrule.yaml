@@ -8,6 +8,7 @@ with sum (only the leader counts). */ -}}
 {{- $ns := printf "namespace=%q" .Release.Namespace }}
 {{- $ctl := printf "job=\"spawnpoint-controller\", %s" $ns }}
 {{- $api := printf "job=\"spawnpoint-api\", %s" $ns }}
+{{- $golden := printf "namespace=%q, persistentvolumeclaim=%q" (include "spawnpoint.gameNamespace" .) .Values.controller.goldenPVC.name }}
 {{- $runbook := "https://gitlab.sxcs.de/Spawnpoint/Spawnpoint/-/blob/main/docs/operations.md" }}
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
@@ -109,6 +110,19 @@ spec:
             summary: {{`"A GameBuild of {{ $labels.game }} failed"`}}
             description: "A GameBuild went to Failed in the last 15 minutes (download, snapshot or verification)."
             runbook_url: "{{ $runbook }}#spawnpointbuildfailed"
+        # Kubelet volume stats exist only while a pod mounts the golden PVC (the build Job), so the
+        # rule looks at the last sample within goldenPVCLookback: a full PVC stays visible between builds.
+        - alert: SpawnpointGoldenPVCFull
+          expr: |
+            max by (persistentvolumeclaim) (last_over_time(kubelet_volume_stats_used_bytes{ {{- $golden -}} }[{{ $r.goldenPVCLookback }}]))
+              / max by (persistentvolumeclaim) (last_over_time(kubelet_volume_stats_capacity_bytes{ {{- $golden -}} }[{{ $r.goldenPVCLookback }}]))
+              > {{ $r.goldenPVCFullRatio }}
+          for: 15m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{ printf "\"Golden PVC %s in %s is filling up\"" .Values.controller.goldenPVC.name (include "spawnpoint.gameNamespace" .) }}
+            description: {{ printf "\"{{ $value | humanizePercentage }} of the golden PVC is used (threshold %v). A full install needs about 61 GB free; the next build may fail.\"" $r.goldenPVCFullRatio }}
+            runbook_url: "{{ $runbook }}#spawnpointgoldenpvcfull"
     - name: spawnpoint.steam
       rules:
         - alert: SpawnpointSteamPoolExhausted

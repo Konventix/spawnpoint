@@ -39,6 +39,8 @@ values:
 | `monitoring.rules.buildDriftFor` | `60m` | `for` of SpawnpointBuildDrift (spec §13 "länger als X Minuten"). |
 | `monitoring.rules.noReadyServersFor` | `10m` | `for` of SpawnpointNoReadyServers. |
 | `monitoring.rules.apiErrorRatio` | `0.05` | 5xx share that fires SpawnpointAPIErrors. |
+| `monitoring.rules.goldenPVCFullRatio` | `0.8` | Used share of the golden PVC that fires SpawnpointGoldenPVCFull. |
+| `monitoring.rules.goldenPVCLookback` | `168h` | Window for the last kubelet volume sample of the golden PVC (it is only reported while a build Job mounts it). |
 | `monitoring.dashboards.enabled` | `true` | One GrafanaDashboard per `files/dashboards/*.json`. |
 | `monitoring.dashboards.folder` | `Spawnpoint` | Grafana folder, by title (the operator creates it). |
 | `monitoring.dashboards.instanceSelector` | `{dashboards: grafana}` | Labels of the Grafana CR. |
@@ -279,6 +281,24 @@ A GameBuild went to `Failed` in the last 15 minutes.
 `ServerExited`, `VerificationTimeout`: the test pod's state is in the message). To retry, delete the
 GameBuild; the version watcher (or you) creates it again. The build retention deletes older `Failed`
 builds after its grace period (24h), but never the newest build of a game.
+
+### SpawnpointGoldenPVCFull
+
+More than `goldenPVCFullRatio` (80 %) of the golden PVC (`controller.goldenPVC.name`, game namespace)
+is used, from the kubelet's `kubelet_volume_stats_used_bytes`/`_capacity_bytes`. The kubelet reports
+them only while a pod mounts the PVC, i.e. during a build Job; the rule takes the last sample of the
+past `goldenPVCLookback` (7 days), so it keeps firing between builds until a build reports less.
+A delta update needs room for the changed files; a full install (anonymous delta updates fail with
+`Access Denied`, spec §8) reserves the full size up front, about 61 GB, so the next build fails with
+`JobFailed` (steamcmd: disk full) if that much is not free. Snapshots do not count against the PVC.
+**What to do:** check the numbers (`kubelet_volume_stats_used_bytes{namespace="cs2",
+persistentvolumeclaim="cs2-golden"}` in Grafana Explore). Grow the PVC if its StorageClass allows it
+(`allowVolumeExpansion` of `ceph-rbd-retain`; otherwise ask the cluster admins):
+`kubectl -n cs2 patch pvc cs2-golden -p '{"spec":{"resources":{"requests":{"storage":"300Gi"}}}}'`
+or `controller.goldenPVC.size` when the chart created it. The filesystem grows at the next mount (the
+next build Job). Leftovers of aborted downloads live in `steamapps/downloading` and `steamapps/temp`
+on the PVC; the build Job removes them only when it falls back to a full install. Do not delete the
+app manifest by hand: without it steamcmd wipes the game files (spec §8).
 
 ### SpawnpointSteamPoolExhausted
 

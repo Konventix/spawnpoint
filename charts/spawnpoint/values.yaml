@@ -303,6 +303,12 @@ monitoring:
     noReadyServersFor: 10m
     # Share of 5xx answers of the REST API that fires SpawnpointAPIErrors.
     apiErrorRatio: 0.05
+    # Used share of the golden PVC (kubelet_volume_stats_*, game namespace) that fires
+    # SpawnpointGoldenPVCFull. A full install reserves about 61 GB (spec §8).
+    goldenPVCFullRatio: 0.8
+    # The kubelet reports volume stats only while a pod mounts the PVC (build Jobs); the rule uses
+    # the last sample within this window, so it covers the time between builds.
+    goldenPVCLookback: 168h
   dashboards:
     enabled: true
     # Grafana folder by title (the operator finds or creates it).
