@@ -20,7 +20,7 @@ snapshot about 3 s, a new game server is Ready 40-60 s after a Fleet change, one
 
 | Item | What we do not know | Spec |
 | --- | --- | --- |
-| Steam outage | How running and newly starting servers with a GSLT behave when Steam is unreachable; whether clients can join servers without GSLT; whether such servers show in the server list | §19 open point 1 |
+| Steam outage | Server side tested 2026-10-05 in `cs2-dev` (no internet, cluster only): a new server still claims its GSLT, loads the map and is Ready in ~20 s, CS2 waits for the Steam login and keeps running. Still untested: whether clients can join, and the server list | §19 open point 1 |
 | Valve update during play | Whether connected players are kicked, whether old-build servers keep running, whether updated clients can join old servers ("in der Regel nicht") | §19 open point 2 |
 | Load at full size | Behaviour of 5 CS2 servers with 10 players each on one node (CFS throttling, tick jitter), and of more than about 6 servers at once on Ceph clones | §10 |
 | Many servers at once | Time for a whole round to become Ready (the 40-60 s was measured for single servers) | - |
@@ -367,7 +367,14 @@ kubectl -n cs2 get ssa                                                  # GSLT: 
   disabled` (3.6).
 - Leases that wait longer than `allocationDeadlineSeconds` fail (`NoCapacity`); Konventix retries.
 
-### 3.6 Steam outage **[UNTESTED]**
+### 3.6 Steam outage **[server side tested, clients untested]**
+
+Tested 2026-10-05 in `cs2-dev` with a NetworkPolicy that allowed only `10.0.0.0/8`: a newly
+starting server still claims its GSLT (cluster-internal), loads the map and becomes Ready as fast
+as usual; CS2 logs `AuthStatus (invalid): Waiting (Waiting for Steam login)` and keeps running;
+RCON, TMT2 control and leases work. Whether players can join while Steam is unreachable (their
+clients authenticate with Steam too) has not been tested.
+
 
 Symptoms: SpawnpointSteamAPIErrors, SpawnpointSteamAccountsFailed, servers waiting in `token-claim`,
 players report server not found or no connection.
