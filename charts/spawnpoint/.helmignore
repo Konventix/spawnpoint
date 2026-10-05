@@ -1,0 +1,11 @@
+.DS_Store
+*.swp
+*.bak
+*.tmp
+*~
+.git/
+.idea/
+.vscode/
+# Only examples for the HelmOp values, not part of the package.
+values-*.yaml
+ci/

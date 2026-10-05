@@ -1,0 +1,138 @@
+{{- $a := .Values.api }}
+{{- $selector := include "spawnpoint.selectorLabels" (dict "root" . "component" "api") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spawnpoint-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  replicas: {{ $a.replicas }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 8 }}
+      annotations:
+        kubectl.kubernetes.io/default-container: api
+        {{- with $a.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: spawnpoint-api
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "spawnpoint.podSecurityContext" . | nindent 8 }}
+      # Open SSE streams end on SIGTERM; the HTTP server drains for up to 10s.
+      terminationGracePeriodSeconds: 15
+      {{- if gt (int $a.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- $selector | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "spawnpoint.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/manager"]
+          args:
+            - --role=api
+            - --namespace={{ .Release.Namespace }}
+            # One listener for /v1, /healthz, /readyz and /metrics (spec §7).
+            - --api-bind-address=:8080
+            - --oidc-issuer-url={{ required "api.oidc.issuerURL is required" $a.oidc.issuerURL }}
+            - --oidc-audience={{ required "api.oidc.audience is required" $a.oidc.audience }}
+            {{- include "spawnpoint.logArgs" . | nindent 12 }}
+            {{- range $a.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with $a.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            {{- if $a.internal.enabled }}
+            - name: internal
+              containerPort: {{ $a.internal.port }}
+              protocol: TCP
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Ready once the informers have synced and the JWKS is loaded.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          securityContext:
+            {{- include "spawnpoint.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $a.resources | nindent 12 }}
+      {{- with $a.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $a.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $a.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# Konventix calls http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7). No Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $a.service.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $a.service.port }}
+      targetPort: http
+      protocol: TCP
+    {{- if $a.internal.enabled }}
+    - name: internal
+      port: {{ $a.internal.port }}
+      targetPort: internal
+      protocol: TCP
+    {{- end }}
+{{- if gt (int $a.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: spawnpoint-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  minAvailable: {{ $a.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+{{- end }}
