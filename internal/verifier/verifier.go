@@ -69,8 +69,12 @@ func ParseResult(msg string) (Result, error) {
 }
 
 var (
-	// "Exe version 1.40.2.1 (csgo)": the line CS2 (like CS:GO) prints for "version".
+	// "Exe version 1.40.2.1 (csgo)": the line CS:GO printed for "version" (kept for older builds).
 	exeVersionRE = regexp.MustCompile(`(?im)^\s*exe\s+version\s+([0-9]+(?:\.[0-9]+)+)`)
+	// "version  : 1.41.0.9/14109 9842 secure  public": the line in CS2's "status" output. CS2 has no
+	// "version" command (it answers "Unknown command 'version'!", seen on the real cluster
+	// 2026-10-05), so the verifier falls back to "status".
+	statusVersionRE = regexp.MustCompile(`(?im)^\s*version\s*:\s*([0-9]+(?:\.[0-9]+)+)`)
 	// Fallback: any dotted version number after the word "version".
 	anyVersionRE = regexp.MustCompile(`(?i)\bversion\b[^0-9\n]*([0-9]+(?:\.[0-9]+)+)`)
 )
@@ -91,6 +95,9 @@ func ParseVersion(out string) (version, raw string) {
 	}
 	raw = truncate(strings.Join(lines, "\n"), maxRawBytes)
 	if m := exeVersionRE.FindStringSubmatch(out); m != nil {
+		return truncate(m[1], maxVersion), raw
+	}
+	if m := statusVersionRE.FindStringSubmatch(out); m != nil {
 		return truncate(m[1], maxVersion), raw
 	}
 	if m := anyVersionRE.FindStringSubmatch(out); m != nil {
@@ -121,7 +128,7 @@ type Options struct {
 }
 
 // Run connects to the server, retrying until it answers or the timeout expires, and runs
-// "version". It never returns the password in the result or logs.
+// "version", falling back to "status" when "version" yields no version number (CS2). It never returns the password in the result or logs.
 // It logs to the logger in ctx.
 func Run(ctx context.Context, o Options) Result {
 	log := logr.FromContextOrDiscard(ctx)
@@ -178,7 +185,15 @@ func attemptVersion(ctx context.Context, o Options) (string, error) {
 		return "", err
 	}
 	defer func() { _ = c.Close() }()
-	return c.Exec(ctx, "version")
+	out, err := c.Exec(ctx, "version")
+	if err != nil {
+		return "", err
+	}
+	if v, _ := ParseVersion(out); v != "" {
+		return out, nil
+	}
+	// CS2 has no "version" command; its "status" output carries a "version : x.y.z.w/..." line.
+	return c.Exec(ctx, "status")
 }
 
 // WriteResult writes r as JSON to path (the termination message file) and to stdout. A failure to

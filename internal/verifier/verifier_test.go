@@ -52,6 +52,14 @@ func TestParseVersion(t *testing.T) {
 			raw:     "Server version: 2.0.13 (csgo)",
 		},
 		{
+			name: "cs2 status line",
+			out: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : sxcs\n" +
+				"version  : 1.41.0.9/14109 9842 secure  public\nos/type  : Linux dedicated\n",
+			version: "1.41.0.9",
+			raw: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : sxcs\n" +
+				"version  : 1.41.0.9/14109 9842 secure  public\nos/type  : Linux dedicated",
+		},
+		{
 			name: "protocol number alone is no version",
 			out:  "Protocol version 14062 [1460/1460]\n",
 			raw:  "Protocol version 14062 [1460/1460]",
@@ -179,6 +187,22 @@ func TestRunUnrecognisedOutput(t *testing.T) {
 	addr := startFake(t, &rcon.Server{Password: testPassword, Handler: func(string) string { return unknownVersion }})
 	r := Run(context.Background(), Options{Address: addr, Password: testPassword, Timeout: 10 * time.Second})
 	if r.Version != "" || r.Error == "" || r.Raw != unknownVersion {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// TestRunFallsBackToStatus mirrors real CS2 (2026-10-05): "version" is an unknown command, the
+// version is in the "status" output.
+func TestRunFallsBackToStatus(t *testing.T) {
+	status := "Server:  Running [0.0.0.0:27015]\nversion  : 1.41.0.9/14109 9842 secure  public\n"
+	addr := startFake(t, &rcon.Server{Password: testPassword, Handler: func(cmd string) string {
+		if cmd == "status" {
+			return status
+		}
+		return unknownVersion
+	}})
+	r := Run(context.Background(), Options{Address: addr, Password: testPassword, Timeout: 10 * time.Second})
+	if r.Version != "1.41.0.9" || r.Error != "" {
 		t.Fatalf("got %+v", r)
 	}
 }
