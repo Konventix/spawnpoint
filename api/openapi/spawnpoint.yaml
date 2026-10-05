@@ -147,7 +147,8 @@ paths:
       description: |
         Lists leases, for example to resynchronize client state after an outage or missed
         webhooks. Every lease record that still exists is listed, including terminal phases
-        (`Released` only briefly, `Expired` and `Failed` until they are released). Items are ordered
+        (`Released` only briefly, `Expired` and `Failed` until they are released or, by default, 72 h
+        after they ended, when Spawnpoint removes them). Items are ordered
         by `id`.
 
         * `label`: label selector in Kubernetes syntax, restricted to equality: comma-separated
