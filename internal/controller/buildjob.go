@@ -103,10 +103,32 @@ const defaultDownloadScript = `bash "$STEAMCMDDIR/steamcmd.sh" +force_install_di
   +@bClientTryRequestManifestWithoutCode 1 +login anonymous \
   +app_update "$SPAWNPOINT_APP_ID" -beta "$SPAWNPOINT_BRANCH" validate +quit`
 
-// buildScript wraps the download step: it runs it in a subshell, then checks the installed buildid
-// in the app manifest. Failures write a one-line reason to the termination message, which the
-// controller copies into the GameBuild condition. Exit codes: download failure 1 (retried by the
-// Job), missing manifest 1 (retried), buildid mismatch 3 (fails the Job at once).
+// Download paths reported in the build container's termination message ("via <path>"). The
+// controller parses them to name the path in the Downloaded condition.
+const (
+	// DownloadPathDelta is an update of the existing installation.
+	DownloadPathDelta = "DeltaUpdate"
+	// DownloadPathFull is a full install after the delta update failed with "Access Denied".
+	DownloadPathFull = "FullInstall"
+)
+
+// buildScript wraps the download step. The step is a shell snippet that is run as a function, so
+// it can run twice:
+//
+//  1. A manifest left in a failed state by an earlier run (StateFlags other than 4 or UpdateResult
+//     other than 0; steamcmd then aborts without downloading) is reset to 4 / 0.
+//  2. Delta update: run the download step.
+//  3. If it failed and the new lines of steamcmd's content log (SPAWNPOINT_STEAM_LOG, default
+//     $HOME/Steam/logs/content_log.txt) contain "Access Denied" (anonymous delta updates cannot get
+//     manifest request codes), run a full install: remove the app manifest, steamapps/downloading
+//     and steamapps/temp and run the download step again. The manifest is removed in no other case,
+//     because steamcmd deletes the game files of a directory without one (spec section 8).
+//  4. Check the installed buildid in the app manifest.
+//
+// Failures write a one-line reason to the termination message, which the controller copies into
+// the GameBuild condition; success reports the path taken and the steamcmd exit codes. Exit
+// codes: download failure 1 (retried by the Job), missing manifest 1 (retried), buildid mismatch 3
+// (fails the Job at once).
 func buildScript(download string) string {
 	return `set -u
 report() {
@@ -117,18 +139,50 @@ fail() {
   report "$1" >&2
   exit "$2"
 }
+download() {
 ( set -e
 ` + download + `
 )
-rc=$?
-[ "$rc" -eq 0 ] || fail "download step failed with exit code $rc" 1
-manifest="$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_${SPAWNPOINT_APP_ID}.acf"
-[ -f "$manifest" ] || fail "app manifest $manifest not found after download" 1
-installed="$(sed -n 's/^[[:space:]]*"buildid"[[:space:]]*"\([0-9]*\)".*$/\1/p' "$manifest" | head -n 1)"
-if [ "$installed" != "$SPAWNPOINT_BUILD_ID" ]; then
-  fail "installed buildid ${installed:-none} does not match requested buildid $SPAWNPOINT_BUILD_ID (Steam has moved on to another build)" ` + strconv.Itoa(exitBuildIDMismatch) + `
+}
+steps="$SPAWNPOINT_INSTALL_DIR/steamapps"
+manifest="$steps/appmanifest_${SPAWNPOINT_APP_ID}.acf"
+steamlog="${SPAWNPOINT_STEAM_LOG:-${HOME:-/home/steam}/Steam/logs/content_log.txt}"
+acf_value() { sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*\"\([0-9]*\)\".*\$/\1/p" "$manifest" | head -n 1; }
+if [ -f "$manifest" ]; then
+  state="$(acf_value StateFlags)"
+  result="$(acf_value UpdateResult)"
+  if { [ -n "$state" ] && [ "$state" != 4 ]; } || { [ -n "$result" ] && [ "$result" != 0 ]; }; then
+    echo "resetting stale app manifest state (StateFlags ${state:-none}, UpdateResult ${result:-none}) to 4 / 0"
+    sed -e 's/^\([[:space:]]*"StateFlags"[[:space:]]*\)"[0-9]*"/\1"4"/' \
+        -e 's/^\([[:space:]]*"UpdateResult"[[:space:]]*\)"[0-9]*"/\1"0"/' "$manifest" >"$manifest.new" \
+      && mv "$manifest.new" "$manifest" || fail "cannot reset stale app manifest $manifest" 1
+  fi
 fi
-report "buildid $installed installed"
+path=` + DownloadPathDelta + `
+logskip=0
+[ -f "$steamlog" ] && logskip="$(wc -l <"$steamlog")"
+download
+rc=$?
+codes="delta=$rc"
+if [ "$rc" -ne 0 ]; then
+  if [ -f "$steamlog" ] && tail -n +"$((logskip + 1))" "$steamlog" | grep -q "Access Denied"; then
+    echo "delta update failed with exit code $rc and 'Access Denied' in the content log; falling back to a full install"
+    rm -rf "$manifest" "$steps/downloading" "$steps/temp"
+    path=` + DownloadPathFull + `
+    download
+    rc=$?
+    codes="$codes full=$rc"
+    [ "$rc" -eq 0 ] || fail "download step failed ($codes, path $path)" 1
+  else
+    fail "download step failed with exit code $rc ($codes, delta update, no 'Access Denied' in the content log, no full install)" 1
+  fi
+fi
+[ -f "$manifest" ] || fail "app manifest $manifest not found after download" 1
+installed="$(acf_value buildid)"
+if [ "$installed" != "$SPAWNPOINT_BUILD_ID" ]; then
+  fail "installed buildid ${installed:-none} does not match requested buildid $SPAWNPOINT_BUILD_ID (Steam has moved on to another build; via $path, steamcmd exit codes: $codes)" ` + strconv.Itoa(exitBuildIDMismatch) + `
+fi
+report "buildid $installed installed via $path (steamcmd exit codes: $codes)"
 `
 }
 
