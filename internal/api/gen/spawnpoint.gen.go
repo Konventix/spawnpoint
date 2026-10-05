@@ -429,6 +429,11 @@ type Gone = Problem
 // Example: {"detail":"Idempotency-Key konventix-match-4711 belongs to lease lease-d74377905d39a64b, which was requested with a different body.","instance":"/v1/leases","status":422,"title":"Idempotency-Key reused with a different request","type":"https://spawnpoint.sxcs.de/problems/idempotency-key-mismatch"}
 type NotFound = Problem
 
+// PayloadTooLarge RFC 9457 problem details. Additional members may appear.
+//
+// Example: {"detail":"Idempotency-Key konventix-match-4711 belongs to lease lease-d74377905d39a64b, which was requested with a different body.","instance":"/v1/leases","status":422,"title":"Idempotency-Key reused with a different request","type":"https://spawnpoint.sxcs.de/problems/idempotency-key-mismatch"}
+type PayloadTooLarge = Problem
+
 // ServiceUnavailable RFC 9457 problem details. Additional members may appear.
 //
 // Example: {"detail":"Idempotency-Key konventix-match-4711 belongs to lease lease-d74377905d39a64b, which was requested with a different body.","instance":"/v1/leases","status":422,"title":"Idempotency-Key reused with a different request","type":"https://spawnpoint.sxcs.de/problems/idempotency-key-mismatch"}
@@ -1072,6 +1077,8 @@ type GoneApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
 
+type PayloadTooLargeApplicationProblemPlusJSONResponse Problem
+
 type ServiceUnavailableResponseHeaders struct {
 	RetryAfter *int
 }
@@ -1433,6 +1440,22 @@ func (response PromoteBuild409ApplicationProblemPlusJSONResponse) VisitPromoteBu
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteBuild413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteBuild413ApplicationProblemPlusJSONResponse) VisitPromoteBuildResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1889,6 +1912,22 @@ func (response CreateLease409ApplicationProblemPlusJSONResponse) VisitCreateLeas
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLease413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateLease413ApplicationProblemPlusJSONResponse) VisitCreateLeaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2378,6 +2417,22 @@ func (response RenewLease409ApplicationProblemPlusJSONResponse) VisitRenewLeaseR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RenewLease413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response RenewLease413ApplicationProblemPlusJSONResponse) VisitRenewLeaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

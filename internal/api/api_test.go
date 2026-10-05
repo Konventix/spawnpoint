@@ -1013,3 +1013,29 @@ func TestListLeasesBoundsKubernetesPages(t *testing.T) {
 		t.Fatalf("%d requests for at least %d leases in pages of one, want the list split", requests, n)
 	}
 }
+
+// TestRequestBodyLimit: bodies above 64 KiB are 413 payload-too-large before validation, with
+// and without Content-Length; a body just below the limit reaches validation.
+func TestRequestBodyLimit(t *testing.T) {
+	h := newHarness(t)
+	createTemplate(t, "tpl-body")
+	huge := `{"template":"tpl-body","labels":{"a":"` + strings.Repeat("x", maxRequestBody) + `"}}`
+	for _, chunked := range []bool{false, true} {
+		opts := []reqOpt{withRawBody(huge)}
+		if chunked {
+			opts = append(opts, withChunked())
+		}
+		key := withKey(fmt.Sprintf("body-limit-%t", chunked))
+		h.expect(h.do(http.MethodPost, "/v1/leases", nil, append(opts, key)...), http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+		h.expect(h.do(http.MethodPost, "/v1/leases/lease-0000000000000000/renew", nil, opts...),
+			http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+		h.expect(h.do(http.MethodPost, "/v1/builds/cs2-1/promote", nil, opts...),
+			http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+	}
+	// Below the limit: validation answers (the label value is too long for the schema).
+	below := `{"template":"tpl-body","labels":{"a":"` + strings.Repeat("x", maxRequestBody-100) + `"}}`
+	resp := h.do(http.MethodPost, "/v1/leases", nil, withKey("body-limit-below"), withRawBody(below), withChunked())
+	if resp.code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("a body below the limit was rejected: %s", resp.body)
+	}
+}

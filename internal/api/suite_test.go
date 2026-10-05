@@ -164,7 +164,7 @@ func allProblemTypes() []problemType {
 		ptIdempotencyKeyMissing, ptInvalidLabelSelector, ptInvalidContinue, ptInsufficientScope, ptLeaseReleasing,
 		ptLeaseNotReady, ptLeaseTerminal, ptBuildNotVerified, ptTemplateNotManual, ptContinueExpired,
 		ptIdempotencyKeyMismatch, ptUnknownTemplate, ptTTLExceedsMax, ptTTLDecrease, ptReservedLabel,
-		ptPlacementUnsupported, ptGameMismatch, ptValidation,
+		ptPlacementUnsupported, ptGameMismatch, ptValidation, ptPayloadTooLarge,
 	}
 }
 
@@ -225,6 +225,7 @@ type request struct {
 	method, path string
 	body         any
 	rawBody      *string
+	chunked      bool
 	headers      map[string]string
 	scopes       string
 	noToken      bool
@@ -247,7 +248,10 @@ func withHeader(k, v string) reqOpt {
 	}
 }
 func withRawBody(s string) reqOpt { return func(r *request) { r.rawBody = &s } }
-func withKey(key string) reqOpt   { return withHeader("Idempotency-Key", key) }
+
+// withChunked sends the body without Content-Length (chunked).
+func withChunked() reqOpt       { return func(r *request) { r.chunked = true } }
+func withKey(key string) reqOpt { return withHeader("Idempotency-Key", key) }
 
 type response struct {
 	code    int
@@ -288,6 +292,9 @@ func (h *harness) do(method, path string, body any, opts ...reqOpt) *response {
 			h.t.Fatal(err)
 		}
 		reader = bytes.NewReader(data)
+	}
+	if r.chunked && reader != nil {
+		reader = io.MultiReader(reader) // hides the length from http.NewRequest
 	}
 	req, err := http.NewRequest(method, h.http.URL+path, reader)
 	if err != nil {

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spawnpoint API
-  version: 0.2.2
+  version: 0.2.3
   description: |
     Spawnpoint leases CS2 game servers to Konventix like a cloud provider. Clients request a server
     from a template, receive an asynchronous lease, and are notified by webhook (or SSE) once the
@@ -37,6 +37,9 @@ info:
     All errors are `application/problem+json` (RFC 9457). `type` is a stable URI that clients may
     switch on; the domain-specific types are listed on the operations that return them. Generic
     errors use `about:blank`.
+
+    Request bodies are limited to 64 KiB. A larger body is answered `413`, type
+    `.../payload-too-large`, before it is validated.
 
     ## Asynchronous model
 
@@ -311,6 +314,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -456,6 +461,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -578,6 +585,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -868,6 +877,18 @@ components:
             title: Continue token expired
             status: 410
             detail: The continue token has expired; restart the list without continue.
+            instance: /v1/leases
+    PayloadTooLarge:
+      description: The request body is larger than 64 KiB. Problem type `.../payload-too-large`. Not retryable.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://spawnpoint.sxcs.de/problems/payload-too-large
+            title: Request body too large
+            status: 413
+            detail: the request body exceeds 65536 bytes
             instance: /v1/leases
     UnprocessableEntity:
       description: |

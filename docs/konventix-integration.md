@@ -7,7 +7,7 @@ is documented separately.
 Sources of truth:
 
 - Contract: [`api/openapi/spawnpoint.yaml`](../api/openapi/spawnpoint.yaml) (OpenAPI 3.0.3,
-  version `0.2.2`). If this guide and the contract disagree, the contract wins.
+  version `0.2.3`). If this guide and the contract disagree, the contract wins.
 - Behaviour (German): [`Spawnpoint_SPEC.md`](../Spawnpoint_SPEC.md), mainly
   [§7 REST-API](../Spawnpoint_SPEC.md#7-rest-api), [§8 updates and event policy](../Spawnpoint_SPEC.md#8-speicher-und-updates-ceph),
   [§11 Konventix](../Spawnpoint_SPEC.md#11-integration-mit-konventix) and
@@ -40,9 +40,11 @@ It maps onto `ServerProvider` like this:
 **Status.** The contract is versioned and stable enough to build against; the server is
 implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
 environment (game servers in `cs2-dev`, running since 2026-10-05; Spawnpoint itself moves to its
-own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.2` of this repository
-for the contract (no schema change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
-lists the ingress base URLs, section 3) and develop against a mock (below).
+own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.3` of this repository
+for the contract (no breaking change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
+lists the ingress base URLs, section 3; 0.2.3 adds `413 payload-too-large` for request bodies above
+64 KiB and documents short list pages, unpromotable builds and the end of SSE streams) and develop
+against a mock (below).
 Breaking changes bump the contract version and get a new tag.
 
 ## 2. Client, mock and contract tests
@@ -442,6 +444,7 @@ All errors are `application/problem+json`. Branch on `type`
 | 409 | `lease-releasing` | Same key while releasing | Retry after a few seconds |
 | 409 | `lease-terminal` | Renew of a finished lease | Stop renewing |
 | 410 | `continue-expired` | Old pagination token | Restart the list |
+| 413 | `payload-too-large` | Request body above 64 KiB | Bug, no retry |
 | 422 | `idempotency-key-mismatch` | Same key, different body | Bug (non-deterministic body or key reuse) |
 | 422 | `unknown-template` | Template name wrong | Config |
 | 422 | `ttl-exceeds-max`, `ttl-decrease` | TTL outside limits | Clamp to the template |
