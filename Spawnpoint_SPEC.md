@@ -481,6 +481,7 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 * `lease.ready` entspricht dem GameOps-Event `ServerAssigned`.
 * Ablauf: `acquire` → `lease.ready` → Credentials holen → `MatchHandler` legt Match in TMT2 an (`gameServer.ip/port/rconPassword`, `tmtLogAddress` aus Sicht des Pods) → bei `MATCH\_END` von TMT2 `release`.
 * Spawnpoint kennt TMT2 nicht.
+* TMT2 läuft als Fleet-Bundle `apps/tmt2` aus `kubernetes/fleet-workloads` im Namespace `cs2` (Service `tmt2:8080`, Ingress `tmt.cloud.sxcs.de`, nur 10/8). `TMT\_LOG\_ADDRESS` ist `http://tmt2.cs2.svc.cluster.local:8080`.
 
 ## 12\. Sicherheit
 
