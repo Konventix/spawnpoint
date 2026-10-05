@@ -20,8 +20,10 @@ limitations under the License.
 //
 // JWT parsing and signature checks use github.com/go-jose/go-jose/v4. The JWKS cache is our own,
 // small piece: it is loaded at start (readiness), refreshed periodically and refetched on an
-// unknown kid at most once per MinRefetchInterval, so tokens with random kids cannot make
-// Spawnpoint hammer the issuer.
+// unknown kid at most once per MinRefetchInterval, whether the previous attempt succeeded or not,
+// so tokens with random kids cannot make Spawnpoint hammer the issuer (not even while it fails). A
+// kid that is still unknown after a refetch is remembered for UnknownKidTTL and rejected without
+// another attempt.
 package auth
 
 import (
@@ -46,8 +48,13 @@ const (
 	DefaultLeeway             = 30 * time.Second
 	DefaultRefreshInterval    = 15 * time.Minute
 	DefaultMinRefetchInterval = 10 * time.Second
-	discoveryPath             = "/.well-known/openid-configuration"
-	maxDocumentSize           = 1 << 20
+	// UnknownKidTTL is how long a kid that was still unknown after a refetch attempt is rejected
+	// without another attempt.
+	UnknownKidTTL = 30 * time.Second
+	// maxUnknownKids bounds the negative cache; when full it is cleared.
+	maxUnknownKids  = 1024
+	discoveryPath   = "/.well-known/openid-configuration"
+	maxDocumentSize = 1 << 20
 )
 
 // Algorithms are the accepted signature algorithms. Everything else (none, HS*, ...) is rejected
@@ -69,7 +76,8 @@ type Config struct {
 	Leeway time.Duration
 	// RefreshInterval between periodic JWKS refreshes. 0 means DefaultRefreshInterval.
 	RefreshInterval time.Duration
-	// MinRefetchInterval is the minimum time between two JWKS fetches caused by unknown kids.
+	// MinRefetchInterval is the minimum time between two JWKS fetch attempts caused by unknown
+	// kids, counted from the start of the last attempt (failed attempts count too).
 	// 0 means DefaultMinRefetchInterval.
 	MinRefetchInterval time.Duration
 	// Client fetches discovery and JWKS. Nil means a client with a 10 s timeout.
@@ -94,12 +102,15 @@ func (p *Principal) HasScope(scope string) bool { return p != nil && p.scopes[sc
 type Verifier struct {
 	cfg Config
 
-	mu        sync.RWMutex
-	keys      jose.JSONWebKeySet
-	jwksURL   string
-	lastFetch time.Time
-	fetchMu   sync.Mutex
-	ready     atomic.Bool
+	mu      sync.RWMutex
+	keys    jose.JSONWebKeySet
+	jwksURL string
+	// lastAttempt is the start of the last fetch attempt, successful or not.
+	lastAttempt time.Time
+	// unknownKids maps kids that were still unknown after a refetch attempt to when that was.
+	unknownKids map[string]time.Time
+	fetchMu     sync.Mutex
+	ready       atomic.Bool
 }
 
 // New returns a Verifier. Run must load the keys before tokens can be validated.
@@ -182,24 +193,53 @@ func (v *Verifier) refresh(ctx context.Context) error {
 	return v.refreshLocked(ctx)
 }
 
-// refetch loads the JWKS for an unknown kid, unless keys were fetched less than
-// MinRefetchInterval ago (also by a concurrent request).
-func (v *Verifier) refetch(ctx context.Context) error {
-	v.fetchMu.Lock()
-	defer v.fetchMu.Unlock()
+// attemptedRecently reports whether a fetch was attempted less than MinRefetchInterval ago.
+func (v *Verifier) attemptedRecently() bool {
 	v.mu.RLock()
-	recent := v.cfg.Now().Sub(v.lastFetch) < v.cfg.MinRefetchInterval
-	v.mu.RUnlock()
-	if recent {
+	defer v.mu.RUnlock()
+	return v.cfg.Now().Sub(v.lastAttempt) < v.cfg.MinRefetchInterval
+}
+
+// refetch loads the JWKS for the unknown kid, unless the kid is in the negative cache or a fetch
+// was attempted less than MinRefetchInterval ago (also by a concurrent request, also a failed
+// one). Callers that find a recent attempt return at once instead of queueing behind fetchMu.
+func (v *Verifier) refetch(ctx context.Context, kid string) error {
+	if v.knownUnknown(kid) || v.attemptedRecently() {
 		return nil
 	}
-	return v.refreshLocked(ctx)
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+	if v.attemptedRecently() {
+		return nil
+	}
+	err := v.refreshLocked(ctx)
+	if len(v.keysFor(kid)) == 0 {
+		v.rememberUnknown(kid)
+	}
+	return err
+}
+
+func (v *Verifier) knownUnknown(kid string) bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	at, ok := v.unknownKids[kid]
+	return ok && v.cfg.Now().Sub(at) < UnknownKidTTL
+}
+
+func (v *Verifier) rememberUnknown(kid string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.unknownKids == nil || len(v.unknownKids) >= maxUnknownKids {
+		v.unknownKids = map[string]time.Time{}
+	}
+	v.unknownKids[kid] = v.cfg.Now()
 }
 
 func (v *Verifier) refreshLocked(ctx context.Context) error {
-	v.mu.RLock()
+	v.mu.Lock()
+	v.lastAttempt = v.cfg.Now()
 	jwksURL := v.jwksURL
-	v.mu.RUnlock()
+	v.mu.Unlock()
 	if jwksURL == "" {
 		var doc struct {
 			Issuer  string `json:"issuer"`
@@ -232,7 +272,6 @@ func (v *Verifier) refreshLocked(ctx context.Context) error {
 	v.mu.Lock()
 	v.jwksURL = jwksURL
 	v.keys = jose.JSONWebKeySet{Keys: keys}
-	v.lastFetch = v.cfg.Now()
 	v.mu.Unlock()
 	v.ready.Store(true)
 	return nil
@@ -304,7 +343,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	header := tok.Headers[0]
 	keys := v.keysFor(header.KeyID)
 	if len(keys) == 0 && header.KeyID != "" {
-		if err := v.refetch(ctx); err != nil {
+		if err := v.refetch(ctx, header.KeyID); err != nil {
 			logf.FromContext(ctx).Info("Refetching the OIDC signing keys for an unknown kid failed", "error", err.Error())
 		}
 		keys = v.keysFor(header.KeyID)
