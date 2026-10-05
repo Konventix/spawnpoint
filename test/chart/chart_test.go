@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -186,14 +187,19 @@ func generatedRules(t *testing.T, file string) []rbacv1.PolicyRule {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var role rbacv1.ClusterRole // Role and ClusterRole share the rules field.
-	if err := utilyaml.Unmarshal(data, &role); err != nil {
-		t.Fatalf("decode %s: %v", file, err)
+	// controller-gen writes one document per scope (ClusterRole and/or Role); take the rules of all.
+	var rules []rbacv1.PolicyRule
+	for _, doc := range regexp.MustCompile(`(?m)^---\s*$`).Split(string(data), -1) {
+		var role rbacv1.ClusterRole // Role and ClusterRole share the rules field.
+		if err := utilyaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatalf("decode %s: %v", file, err)
+		}
+		rules = append(rules, role.Rules...)
 	}
-	if len(role.Rules) == 0 {
+	if len(rules) == 0 {
 		t.Fatalf("%s has no rules", file)
 	}
-	return role.Rules
+	return rules
 }
 
 func isClusterScoped(triple string) bool {

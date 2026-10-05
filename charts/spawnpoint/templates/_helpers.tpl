@@ -78,8 +78,14 @@ spawnpoint.splitRules moves them into a ClusterRole. Extend when a marker needs 
 {{/* Splits the rules of a generated (Cluster)Role file into namespaced and cluster-scoped rules.
 Input: the path below files/. Output: YAML {namespaced: [...], cluster: [...]}. */}}
 {{- define "spawnpoint.splitRules" -}}
-{{- $doc := .root.Files.Get .file | fromYaml -}}
-{{- if not $doc.rules -}}{{- fail (printf "%s has no rules; run make manifests" .file) -}}{{- end -}}
+{{- /* controller-gen writes one document per scope (ClusterRole and/or Role); take the rules of all. */ -}}
+{{- $rules := list -}}
+{{- range $raw := regexSplit "(?m)^---\\s*$" (.root.Files.Get .file) -1 -}}
+{{- $d := $raw | fromYaml -}}
+{{- if $d.rules -}}{{- $rules = concat $rules $d.rules -}}{{- end -}}
+{{- end -}}
+{{- if not $rules -}}{{- fail (printf "%s has no rules; run make manifests" .file) -}}{{- end -}}
+{{- $doc := dict "rules" $rules -}}
 {{- $clusterScoped := include "spawnpoint.clusterScopedResources" . | fromYamlArray -}}
 {{- $namespaced := list -}}
 {{- $cluster := list -}}

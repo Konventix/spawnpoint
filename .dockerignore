@@ -12,3 +12,8 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Re-include files embedded with go:embed (git grep '//go:embed')
+!api/openapi/spawnpoint.yaml
+!api/openapi/internal.yaml
+!internal/controller/assets/**
