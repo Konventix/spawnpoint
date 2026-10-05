@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spawnpoint API
-  version: 0.2.1
+  version: 0.2.2
   description: |
     Spawnpoint leases CS2 game servers to Konventix like a cloud provider. Clients request a server
     from a template, receive an asynchronous lease, and are notified by webhook (or SSE) once the
@@ -74,8 +74,10 @@ info:
   contact:
     name: SXLAN
 servers:
-  - url: http://spawnpoint-api.cs2.svc.cluster.local
-    description: In-cluster only (Service in namespace `cs2`, no ingress). Konventix runs in the same cluster (namespace `konventix`).
+  - url: https://spawnpoint-api.cloud.sxcs.de
+    description: Production (namespace `cs2`) through the internal ingress, reachable from 10.0.0.0/8 only. Only `/v1` is routed.
+  - url: https://spawnpoint-api-dev.cloud.sxcs.de
+    description: Development instance (namespace `cs2-dev`) through the internal ingress, 10.0.0.0/8 only.
   - url: http://localhost:4010
     description: Local mock for client development (`npx @stoplight/prism-cli mock api/openapi/spawnpoint.yaml`).
 tags:
