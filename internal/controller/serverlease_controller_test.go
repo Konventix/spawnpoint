@@ -572,7 +572,7 @@ spawnpoint_leases{phase="Released",template="cs2-competitive"} 0
 		expectNoPasswordAnnotation(getGameServer(gs), testLeasePassword)
 	})
 
-	It("falls back to the password annotation of a GameServer from an older sidecar (migration)", func() {
+	It("ignores the legacy password annotation of a GameServer without RCON Secret", func() {
 		createTemplate(ns, nil)
 		gs := createFleetGameServer(ns, "gs-a", agonesv1.GameServerStateReady, false)
 		gs.Annotations = map[string]string{spawnpointv1alpha1.AnnotationPublicAddress: testLeaseIP}
@@ -582,9 +582,16 @@ spawnpoint_leases{phase="Released",template="cs2-competitive"} 0
 
 		reconcileLease(r, lease)
 		lease = getLease(lease)
-		Expect(lease.Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseReady))
-		Expect(getSecret(ns, lease.Status.CredentialsRef).Data).To(HaveKeyWithValue("rconPassword", []byte(testLeasePassword)))
-		expectLeaseNoChange(r, lease)
+		Expect(lease.Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseAllocating))
+		expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionFalse, ReasonWaitingForServer)
+		Expect(lease.Status.CredentialsRef).To(BeEmpty())
+
+		clock = lease.Status.AllocatedAt.Add(serverDataTimeout)
+		reconcileLease(r, lease)
+		lease = getLease(lease)
+		Expect(lease.Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseFailed))
+		expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionFalse, ReasonServerNotReady)
+		expectGameServerGone(gs)
 	})
 })
 

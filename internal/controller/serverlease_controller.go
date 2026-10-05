@@ -711,10 +711,7 @@ func belongsToLease(gs *agonesv1.GameServer, lease *spawnpointv1alpha1.ServerLea
 // which the api role's internal endpoint wrote for the sidecar (spec §7, §9). It reads past the
 // cache (the manager does not watch Secrets) and trusts only a Secret controlled by this
 // GameServer. Empty means not there (yet).
-//
-// Migration: GameServers started by a sidecar from before the endpoint carry the password as the
-// annotation AnnotationRCONPassword instead. For one release the annotation is the fallback, so
-// leases on servers of the old Fleet still work while the Fleets roll (docs/deployment.md).
+// The legacy GameServer annotation of older sidecars is ignored.
 func (r *ServerLeaseReconciler) rconPassword(ctx context.Context, gs *agonesv1.GameServer) (string, error) {
 	secret := &corev1.Secret{}
 	key := types.NamespacedName{Namespace: gs.Namespace, Name: spawnpointv1alpha1.RCONSecretName(gs.Name)}
@@ -730,11 +727,6 @@ func (r *ServerLeaseReconciler) rconPassword(ctx context.Context, gs *agonesv1.G
 		if password := string(secret.Data[spawnpointv1alpha1.RCONSecretKey]); password != "" {
 			return password, nil
 		}
-	}
-	// Legacy fallback (remove in the release after the internal endpoint): older sidecars.
-	if password := gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword]; password != "" {
-		logf.FromContext(ctx).V(1).Info("Using the legacy RCON password annotation of an older sidecar", "gameserver", gs.Name)
-		return password, nil
 	}
 	return "", nil
 }
