@@ -451,7 +451,7 @@ Weitere Rollen des Spawnpoint-Binaries für den Test-Pod: `--role=build-verifier
 * Der Hauptcontainer ist das Spawnpoint-Image in der Rolle `--role=version-watcher` (`--app-info-file`, `--game`, `--app-id`, `--branch`, `--namespace`). Er parst die KeyValues-Ausgabe (`"730"` → `depots` → `branches` → `<branch>` → `buildid`) und legt `GameBuild` `cs2-<buildid>` an. Idempotent über den Namen, `AlreadyExists` gilt als Erfolg. Fehlt Branch oder Build-ID, endet der Lauf mit Fehler und legt nichts an.
 * Eigenes ServiceAccount, Role nur `get` und `create` auf `gamebuilds` im Namespace `cs2`.
 * Einzige Quelle ist steamcmd `app\_info\_print`. Die Steam Web API (`ISteamApps/UpToDateCheck`) wird nicht verwendet (Entscheidung 05.10.2026).
-* Metrik: installierter Build gegenüber aktuellem Build. `spawnpoint_build_latest` ist noch offen (TODO): Der CronJob-Pod lebt zu kurz für einen Scrape, die Metrik soll später der Controller aus dem neuesten `GameBuild` ableiten.
+* Metrik: installierter Build gegenüber aktuellem Build. Der CronJob-Pod lebt zu kurz für einen Scrape; der Controller leitet `spawnpoint_build_latest` aus dem neuesten `GameBuild` ab (Abschnitt 13).
 
 ### 6.5 Token-Pool-Reconciler (SteamServerAccount)
 
@@ -727,19 +727,28 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 
 ## 13\. Beobachtbarkeit
 
-Metriken (zusätzlich zu controller-runtime):
+Metriken (zusätzlich zu controller-runtime). Gauges zählt der Controller bei jedem Scrape aus dem Cache (kein Zustand im Speicher); Build-IDs sind der Wert, kein Label, damit ein neuer Build keine neue Serie erzeugt:
 
 * `spawnpoint\_leases{phase,template}`
-* `spawnpoint\_allocation\_duration\_seconds`
-* `spawnpoint\_ready\_servers{template}`
-* `spawnpoint\_build\_installed{template}` und `spawnpoint\_build\_latest`
-* `spawnpoint\_build\_duration\_seconds{phase}`
+* `spawnpoint\_allocation\_duration\_seconds{template}` (Histogramm, Lease angelegt bis `Ready`)
+* `spawnpoint\_ready\_servers{template}`, `spawnpoint\_allocated\_servers{template}` (aus `status.readyReplicas`/`allocatedReplicas`), `spawnpoint\_template\_buffer\_size{template}` (`spec.bufferSize`)
+* `spawnpoint\_build\_installed{template,game,policy}` (Steam-Build-ID von `status.activeBuild`, 0 ohne aktiven Build) und `spawnpoint\_build\_latest{game}` (höchste Build-ID aller GameBuilds des Spiels, gleich welche Phase)
+* `spawnpoint\_builds{game,phase}`
+* `spawnpoint\_build\_duration\_seconds{phase}` (Histogramm; `Downloading`, `Snapshotting`, `Verifying` beim Verlassen der Phase, einmal pro Übergang über den erfolgreichen Status-Patch; `Total` vom Job-Start bis `Verified`)
 * `spawnpoint\_webhook\_failures\_total{kind,result}` (`kind` `lease`/`build`, `result` `retry` pro gescheitertem Versuch, `gave_up` pro aufgegebenem Event; M7)
 * `spawnpoint\_api\_requests\_total{operation,code}`, `spawnpoint\_api\_request\_duration\_seconds{operation}` (Rolle `api`, M7)
 * `spawnpoint\_steam\_accounts{phase}`
 * `spawnpoint\_steam\_api\_errors\_total{method}`
 
-Alerts: Build-Abweichung länger als X Minuten, keine Ready-Server, Lease in `Failed`, kein freier Steam-Account, Fehler der Steam API.
+Auslieferung per Helm-Chart wie bei Konventix (`monitoring.enabled`, Standard aus; Details, Runbooks und LogsQL in `docs/operations.md`):
+
+* `VMServiceScrape` für Controller (Service `spawnpoint-controller-metrics`, HTTP) und API (Port `http`, `/metrics`), Labels `job=spawnpoint-controller`/`spawnpoint-api`. Jede Replik ist ein eigenes Ziel; Standby-Repliken des Controllers melden dieselben Gauges, deshalb aggregieren Regeln Gauges mit `max`, Counter mit `sum`.
+* `VMRule` `spawnpoint`, jede Regel mit `team: spawnpoint`, `severity` (`warning`/`critical`) und `namespace`. Ohne eigene Route im Alertmanager landen sie beim Default-Empfänger.
+* `GrafanaDashboard`s (Ordner `Spawnpoint`, `instanceSelector` `dashboards: grafana`, Datasource-UIDs `VictoriaMetrics`/`VictoriaLogs` als Variablen-Default): Übersicht, Logs (LogsQL), Gameserver (cAdvisor; Agones wird im Cluster nicht gescrapt, Ready/Allocated kommen aus Spawnpoint). Feste UIDs: nur ein Release pro Grafana installiert sie (`cs2`).
+
+Alerts (Schwellen als Chart-Werte): Controller bzw. API nicht erreichbar (`absent(up == 1)`), Reconcile-Fehler, 5xx-Anteil der API, keine Ready-Server bei `bufferSize > 0`, Lease in `Failed`, langsame Allokation, Build-Abweichung (`installed < latest`) länger als `buildDriftFor` (Standard 60 Minuten), GameBuild `Failed`, kein freier Steam-Account, Steam-Accounts `Failed`, Fehler der Steam API, Webhook-Fehler und aufgegebene Webhooks.
+
+Logs: Alle Rollen und alle Container, die der Controller anlegt (`verifier`, `fake-cs2`, `rcon-init`, `token-claim`, `sidecar`), schreiben JSON (zap) nach stdout; der Controller reicht seine `--zap-*`-Flags an sie weiter. Felder `ts`, `level`, `logger`, `msg`, `error` plus die Schlüssel der Zeile. Audit-Zeilen (Logger `audit`): `Credentials requested` und `Token claimed`/`Token claim rejected`/`Token claim failed`, nie mit Passwort, GSLT oder Key.
 
 ## 14\. Meilensteine
 

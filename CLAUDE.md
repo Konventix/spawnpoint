@@ -14,9 +14,14 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
   pod helpers (`rcon-init`, `sidecar`, `token-claim`, ...). Also generated, never hand-edited:
   `internal/api/gen` and `internal/api/internalgen` (`make generate-api`) and
   `config/rbac/api/role.yaml` (api role RBAC from the markers in `internal/api/rbac.go`, `make manifests`).
-- Helm chart `charts/spawnpoint/` (hand-written, `docs/deployment.md`). `charts/spawnpoint/files/` is
-  generated: `make manifests` ends with `make chart-sync`, which copies the CRDs and the generated RBAC
-  rules into it. The chart grants the controller's generated ClusterRole rules as a Role in the
+- Helm chart `charts/spawnpoint/` (hand-written, `docs/deployment.md`). `charts/spawnpoint/files/crds`
+  and `files/rbac` are generated: `make manifests` ends with `make chart-sync`, which copies the CRDs
+  and the generated RBAC rules into them. `files/dashboards/*.json` (Grafana) is hand-written.
+- Observability (spec §13): `monitoring.*` in the chart (`templates/monitoring/`: VMServiceScrapes,
+  VMRule with `team: spawnpoint`, GrafanaDashboards), metrics, alerts with runbooks and LogsQL in
+  `docs/operations.md`. A new alert needs a `### <AlertName>` section there (test/chart checks it);
+  every `spawnpoint_*` metric a rule or dashboard uses must exist in `internal/`. All roles and the
+  containers the controller creates log JSON to stdout; never log credentials. The chart grants the controller's generated ClusterRole rules as a Role in the
   release namespace; never write RBAC rules or CRD schemas into a template.
 
 ## Commands
@@ -25,7 +30,8 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
 make test          # manifests, generate, fmt, vet, envtest unit tests. Must pass before every commit.
 make chart-sync    # copy generated CRDs and RBAC rules into charts/spawnpoint/files (part of make manifests)
 make chart-test    # helm lint, helm template | kubeconform, values schema, test/chart (rendered Roles equal
-                   # the generated RBAC rules, CRDs equal config/crd/bases); needs helm
+                   # the generated RBAC rules, CRDs equal config/crd/bases, monitoring objects: selectors,
+                   # every VMRule and dashboard query parses with MetricsQL); needs helm
 make generate-api  # internal/api/gen + internalgen from api/openapi/{spawnpoint,internal}.yaml (part of make generate)
 make lint          # golangci-lint (lint-fix to auto-fix)
 make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-hostpath,
