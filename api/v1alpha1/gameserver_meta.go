@@ -37,9 +37,8 @@ const (
 	SDKKeyPublicAddress = "public-address"
 	// AnnotationRCONPassword is the GameServer annotation under which sidecars before the internal
 	// RCON password endpoint (spec §7, §19) published the RCON password. Current sidecars never set
-	// it; the lease controller reads it only as a fallback for GameServers of an older sidecar, and
-	// the status UI drops it. Remove it with that fallback in the release after the one
-	// that introduced the endpoint (docs/deployment.md, upgrade notes).
+	// it and the lease controller ignores it; only the status UI still drops it from its cache,
+	// because already Allocated GameServers of older sidecars may carry it for their lifetime.
 	AnnotationRCONPassword = SDKAnnotationPrefix + "rcon-password"
 	// AnnotationSDKPublicAddress is the GameServer annotation with the address the server started
 	// with.

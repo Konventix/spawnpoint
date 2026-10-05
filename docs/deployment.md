@@ -217,10 +217,11 @@ the GameServer. The lease controller copies it from there into `<lease>-credenti
 - Every Fleet rolls once (the sidecar gets `--internal-api-url`, `--internal-token-file` and the
   projected token volume). Ready servers are replaced; Allocated servers keep running with their
   credentials Secret.
-- For this one release the lease controller falls back to the annotation when a GameServer has no
-  `<gameserver>-rcon` Secret, so a lease that lands on a not yet replaced server of the old Fleet
-  still gets its credentials. The fallback is removed in the next release; check before upgrading
-  past it that no GameServer still carries the annotation:
+- The fallback to the annotation (a one-release migration aid) is removed in this release: a
+  GameServer without `<gameserver>-rcon` Secret, even one carrying only the annotation, makes its
+  lease fail with `ServerNotReady`. Before upgrading, ensure no Allocated GameServer still relies
+  on the annotation (the check from the rc.7 notes; Ready servers are replaced by the Fleet roll
+  anyway):
   `kubectl -n <gameNamespace> get gameservers -o json | jq -r '.items[] | select(.metadata.annotations["agones.dev/sdk-rcon-password"]) | .metadata.name'`
   (prints names only).
 - If the api is not reachable while the Fleets roll, new servers wait unready (the sidecar retries
