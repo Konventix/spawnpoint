@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
 )
 
 // AnnotationGameBuild names the GameBuild a VolumeSnapshot was created for. Unlike the label it
@@ -93,6 +94,45 @@ type GameBuildReconciler struct {
 	Scheme    *runtime.Scheme
 	Recorder  events.EventRecorder
 	Config    BuildConfig
+	// Notifier delivers the build.* webhooks (spec §7). Nil disables them.
+	Notifier *notify.Notifier
+	// Now returns the current time. Nil means time.Now; tests override it.
+	Now func() time.Time
+}
+
+// notify delivers the webhook of a finished build unless status.notifiedPhase already holds its
+// phase (spec §5.3, §7). Delivered or given-up events are recorded in status.notifiedPhase; a
+// failed attempt is retried with backoff from status.finishedAt.
+func (r *GameBuildReconciler) notify(ctx context.Context, gb *spawnpointv1alpha1.GameBuild) (ctrl.Result, error) {
+	if !r.Notifier.Enabled() || gb.Status.NotifiedPhase == gb.Status.Phase {
+		return ctrl.Result{}, nil
+	}
+	ev, occurred, ok := notify.BuildEvent(gb)
+	if !ok {
+		return ctrl.Result{}, nil
+	}
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	log := logf.FromContext(ctx).WithValues("event", ev.ID, "type", ev.Type)
+	out := r.Notifier.Deliver(ctx, notify.KindBuild, ev, occurred, now)
+	if !out.Done {
+		log.Info("Webhook delivery failed, retrying", "error", out.Err.Error(), "retryAfter", out.RetryAfter)
+		return ctrl.Result{RequeueAfter: out.RetryAfter}, nil
+	}
+	phase := gb.Status.Phase
+	if _, err := r.patchStatus(ctx, gb, func(s *spawnpointv1alpha1.GameBuildStatus) { s.NotifiedPhase = phase }); err != nil {
+		return ctrl.Result{}, err
+	}
+	if out.GaveUp {
+		log.Info("Gave up on webhook", "error", out.Err.Error(), "giveUp", r.Notifier.GiveUpAfter())
+		r.Recorder.Eventf(gb, nil, corev1.EventTypeWarning, EventWebhookGaveUp, "Notify",
+			"gave up delivering webhook %s (%s) after %s: %v", ev.Type, ev.ID, r.Notifier.GiveUpAfter(), out.Err)
+	} else {
+		log.Info("Delivered webhook")
+	}
+	return ctrl.Result{}, nil
 }
 
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,resources=gamebuilds,verbs=get;list;watch
@@ -129,7 +169,10 @@ func (r *GameBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	case gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseVerified,
 		gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseFailed:
 		// Finished. Retries the removal of the test pod if it failed after the decision.
-		return ctrl.Result{}, r.cleanupVerification(ctx, gb)
+		if err := r.cleanupVerification(ctx, gb); err != nil {
+			return ctrl.Result{}, err
+		}
+		res, err = r.notify(ctx, gb)
 	case gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseVerifying:
 		res, err = r.reconcileVerify(ctx, gb)
 	case !meta.IsStatusConditionTrue(gb.Status.Conditions, spawnpointv1alpha1.GameBuildConditionDownloaded):

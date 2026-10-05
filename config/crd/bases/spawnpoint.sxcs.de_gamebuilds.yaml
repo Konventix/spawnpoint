@@ -166,6 +166,19 @@ spec:
                 description: jobName is the name of the Job that downloads the build
                   onto the base PVC.
                 type: string
+              notifiedPhase:
+                description: |-
+                  notifiedPhase is the last phase (Verified or Failed) whose webhook delivery is finished:
+                  acknowledged with a 2xx answer, or given up after the controller's --webhook-give-up. While it
+                  differs from phase the controller keeps retrying the webhook.
+                enum:
+                - Pending
+                - Downloading
+                - Snapshotting
+                - Verifying
+                - Verified
+                - Failed
+                type: string
               observedGeneration:
                 description: observedGeneration is the generation of the spec the
                   controller last acted on.

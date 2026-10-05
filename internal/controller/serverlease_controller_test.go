@@ -156,7 +156,7 @@ var _ = Describe("ServerLease Controller", func() {
 		Expect(st.AllocatedAt.Time).To(Equal(clock.Truncate(time.Second)))
 		Expect(st.ExpiresAt.Time).To(Equal(st.AllocatedAt.Add(600 * time.Second)))
 		Expect(st.ObservedGeneration).To(Equal(lease.Generation))
-		Expect(st.NotifiedPhase).To(BeEmpty(), "webhooks are M7")
+		Expect(st.NotifiedPhase).To(BeEmpty(), "webhooks are disabled here, see webhook_test.go")
 		expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionAllocated, metav1.ConditionTrue, ReasonAllocated)
 		expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionTrue, ReasonLeaseReady)
 
