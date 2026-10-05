@@ -471,7 +471,13 @@ Credentials sind nie Teil eines Events.
 
 ## 8\. Speicher und Updates (Ceph)
 
-* Ein dauerhaftes **Basis-PVC** (RBD, RWO) enthält die CS2-Spieldateien. Nur der Build-Job schreibt darauf, inkrementell per steamcmd (nur Delta-Downloads).
+* Ein dauerhaftes **Basis-PVC** (RBD, RWO) enthält die CS2-Spieldateien. Nur der Build-Job schreibt darauf, bevorzugt inkrementell per steamcmd (Delta-Download).
+* **steamcmd-Verhalten (M2, 05.10.2026):**
+  * Ein anonymes Delta-Update auf einen neuen Build scheitert reproduzierbar mit `Failed to get manifest request code, 'Access Denied'` für die Depots 2347770 und 2347773 (`Error! App '730' state is 0x6`, Exit 8). Eine anonyme Vollinstallation desselben Builds funktioniert.
+  * Nach dem Fehlschlag steht `StateFlags 6` / `UpdateResult 6` im `appmanifest_730.acf`; jeder weitere Lauf bricht ohne Download ab.
+  * Fehlt das App-Manifest, behandelt steamcmd das Verzeichnis als Neuinstallation und **löscht die vorhandenen Spieldateien**, bevor es neu herunterlädt. Eine Vollinstallation reserviert vorab den vollen Platz (rund 61 GB).
+  * Folgerung für den Build-Job: erst Delta versuchen; bei `Access Denied` (im `content_log.txt`) gezielt Vollinstallation (Manifest, `downloading/` und `temp/` entfernen, erneut `app_update`). Das ist zulässig, weil der vorige Stand im Snapshot des letzten Builds liegt. Das Manifest nie in anderen Fällen löschen.
+* **Größe:** Basis-PVC mindestens doppelte Installationsgröße, derzeit 200Gi (Installation rund 69 GB). Klone fordern mindestens die `restoreSize` des Snapshots an (200Gi, Klone bleiben thin).
 * Pro verifiziertem Build ein **VolumeSnapshot** `cs2-<buildid>`.
 * Server klonen immer von einem Snapshot des Basis-PVC, nie von einem Klon. Damit bleibt die Clone-Tiefe bei eins (ceph-csi hat Clone-Depth-Limits, ab denen geflattened wird).
 * Klon pro Server: generic ephemeral volume im Pod-Template mit `dataSource` auf den Snapshot. Agones kennt keine `volumeClaimTemplates` pro GameServer, daher ist das der vorgesehene Weg. **Im Prototyp bestätigt (04.10.2026):** Fleet `cs2` im Namespace `cs2`, Klon-PVC sofort gebunden, rund 25 s vom Anlegen des GameServers bis `Ready` (davon der Großteil CS2-Start).
@@ -563,7 +569,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |-|-|-|
 |M0|Repo, `kubebuilder init`, CI mit `make test`, kind-Setup mit Agones, CLAUDE.md|Grüne Pipeline mit leerem Projekt|
 |M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer. **Erledigt im Prototyp** (`../prototype/`), ca. 25 s bis `Ready`|
-|M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt|
+|M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt. **Erledigt 05.10.2026:** Vollinstallation 520 s, Snapshot 3 s, Fleet-Patch bis neuer Server `Ready` rund 40 s. Der `Allocated`-Server blieb auf dem alten Snapshot, der `Ready`-Server wurde sofort ersetzt. Delta-Update anonym nicht möglich (Abschnitt 8)|
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
 |M4|Verifikation per Test-Pod (RCON `version`)|`Verified`/`Failed` zuverlässig|
 |M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build|
@@ -661,7 +667,7 @@ Offen:
 3. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
 4. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
 5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
-6. **Delta-Update-Dauer:** Bisher nur die Erstinstallation gemessen (Updater-Job 16 min).
+6. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Klären, ob ein Login mit dem Vereinskonto Delta-Updates ermöglicht (spart Download und Platz), oder dauerhaft Vollinstallation (rund 9 min) nutzen.
 7. **Event-IDs bei wiederverwendetem Idempotency-Key:** Wird ein Key nach vollständiger Freigabe erneut verwendet, entstehen dieselbe Lease-ID und dieselben Event-IDs, Konventix würde das neue `lease.ready` deduplizieren. Optionen: `metadata.uid` in den Hash aufnehmen oder Wiederverwendung verbieten.
 8. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
 9. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
