@@ -58,6 +58,7 @@ import (
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/tokenclaim"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/ui"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
@@ -120,8 +121,14 @@ func main() {
 			controller.RoleTokenClaim+" (GSLT init container of a game server pod, spec §9) or "+
 			controller.RoleFakeCS2+" (fake game server for kind and tests).")
 	flag.StringVar(&namespace, "namespace", controller.DefaultNamespace,
-		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
-			"The manager caches only this namespace.")
+		"Game namespace (spec §5): the Spawnpoint resources and everything the controller manages (golden PVC, "+
+			"build Jobs, snapshots, Fleets, GameServers, their Services and Secrets). Every role reads and writes "+
+			"its managed objects there; the controller's cache covers only this namespace.")
+	var releaseNamespace string
+	flag.StringVar(&releaseNamespace, "release-namespace", os.Getenv(podNamespaceEnv),
+		"Namespace Spawnpoint itself runs in (spec §3): controller leader election Lease, api Deployment the ui "+
+			"checks. Defaults to $"+podNamespaceEnv+" (Downward API in the chart), empty means --namespace "+
+			"(local runs against kind).")
 	var buildCfg controller.BuildConfig
 	var buildNodeSelector, buildTolerations, verifyNodeSelector, verifyTolerations, imagePullSecrets string
 	var buildCPURequest, buildMemoryRequest, buildMemoryLimit, buildCPULimit string
@@ -232,7 +239,7 @@ func main() {
 	flag.StringVar(&apiOpts.InternalAudience, "internal-audience", api.DefaultInternalAudience,
 		"API: audience the projected ServiceAccount tokens of the internal endpoints must carry.")
 	flag.StringVar(&apiOpts.GameServerServiceAccount, "gameserver-service-account", api.DefaultGameServerSA,
-		"API: ServiceAccount of the game server pods in --namespace (Agones' SDK ServiceAccount).")
+		"API: ServiceAccount of the game server pods in --namespace, the game namespace (Agones' SDK ServiceAccount).")
 	var poolCfg controller.TokenPoolConfig
 	var steamKeyFile, steamURL, steamToken string
 	var steamAppID, poolMin, poolReserve, poolMax int
@@ -255,7 +262,8 @@ func main() {
 	flag.DurationVar(&poolCfg.SyncInterval, "steam-sync-interval", controller.DefaultSteamSyncInterval,
 		"Controller: how often every account is compared with the Steam Web API (GetAccountList).")
 	flag.StringVar(&fleetCfg.InternalAPIURL, "internal-api-url", controller.DefaultInternalAPIURL,
-		"Controller and token-claim: base URL of the api role's internal endpoints.")
+		"Controller and token-claim: base URL of the api role's internal endpoints, as the game server pods "+
+			"reach it: http://<api Service>.<release namespace>.svc.cluster.local:<port>.")
 	var internalTokenFile, steamTokenFile string
 	flag.StringVar(&internalTokenFile, "internal-token-file", controller.InternalTokenFile,
 		"token-claim: the projected ServiceAccount token (audience spawnpoint-internal).")
@@ -290,6 +298,7 @@ func main() {
 		}
 	})
 	buildCfg.LogArgs = logArgs
+	releaseNamespace = cmp.Or(releaseNamespace, namespace)
 
 	switch role {
 	case roleController:
@@ -298,6 +307,7 @@ func main() {
 		os.Exit(runAPI(apiOpts))
 	case roleUI:
 		uiOpts.Config.Namespace = namespace
+		uiOpts.Config.ReleaseNamespace = releaseNamespace
 		os.Exit(runUI(*uiOpts))
 	case controller.RoleBuildVerifier:
 		verifierOpts.Password = os.Getenv(verifier.PasswordEnv)
@@ -505,15 +515,13 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	mgrOpts := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
-		// All Spawnpoint resources live in one namespace (spec §5).
-		Cache:            cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
-		LeaderElection:   enableLeaderElection,
-		LeaderElectionID: "f059856e.sxcs.de",
+		LeaderElection:         enableLeaderElection,
+		LeaderElectionID:       leaderElectionID,
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -525,7 +533,10 @@ func main() {
 		// if you are doing or is intended to do any operation such as perform cleanups
 		// after the manager stops then its usage might be unsafe.
 		// LeaderElectionReleaseOnCancel: true,
-	})
+	}
+	setNamespaces(&mgrOpts, namespace, releaseNamespace)
+	setupLog.Info("Namespaces", "game", namespace, "release", releaseNamespace)
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
@@ -610,9 +621,22 @@ func main() {
 const (
 	roleController     = "controller"
 	roleVersionWatcher = "version-watcher"
+	// leaderElectionID is the name of the controller's leader election Lease (ui.DefaultLeaderLease).
+	leaderElectionID = ui.DefaultLeaderLease
+	// podNamespaceEnv is the pod's own namespace (Downward API), the default of --release-namespace.
+	podNamespaceEnv = "POD_NAMESPACE"
 	// steamKeyEnv holds the Steam Web API key if --steam-api-key-file is not set.
 	steamKeyEnv = "STEAM_API_KEY"
 )
+
+// setNamespaces points the controller's manager at its two namespaces (spec §3, §5): the cache
+// covers only the game namespace, where every managed object lives; the leader election Lease is
+// Spawnpoint's own and lives in the release namespace. The controller reads nothing else from the
+// release namespace (Steam key and webhook secret come in as env and file).
+func setNamespaces(o *ctrl.Options, game, release string) {
+	o.Cache.DefaultNamespaces = map[string]cache.Config{game: {}}
+	o.LeaderElectionNamespace = release
+}
 
 // loadSteamKey reads the Steam Web API key from file, or from $STEAM_API_KEY without a file. The
 // key is never logged.

@@ -1,7 +1,18 @@
-# Defaults for the production release in namespace cs2 (spec §19 "Deployment-Ort"). The release
-# namespace is the Spawnpoint namespace: CRs, golden PVC, build Jobs, snapshots and game servers all
-# live there, and every Role is bound there (no cluster-wide RBAC). values-dev.yaml is the example
-# for cs2-dev; docs/deployment.md has the HelmOp.
+# Defaults for the production release (spec §3, §19 "Namespaces und Rancher-Projekte"). Two
+# namespaces:
+# - the release namespace (helm --namespace: spawnpoint, Rancher project "Spawnpoint"): Spawnpoint
+#   itself, i.e. the Deployments, Services, Ingresses, NetworkPolicies, monitoring objects, the
+#   version watcher, the leader election Lease and the Secrets Spawnpoint consumes (spawnpoint-steam,
+#   spawnpoint-webhook, the image pull secret);
+# - the game namespace (gameNamespace: cs2, Rancher project "Gameservers"): the CRs and everything
+#   the controller manages (Fleets, GameServers, their Services, golden PVC, snapshots, build Jobs,
+#   verification pods, credentials and token Secrets). The Roles for those are bound there to the
+#   ServiceAccounts in the release namespace; TokenReview is the only cluster-wide rule.
+# values-dev.yaml is the example for spawnpoint-dev / cs2-dev; docs/deployment.md has the HelmOp.
+
+# The game namespace (required): cs2 in production, cs2-dev for dev. It must exist (Agones manages
+# game servers there) and is not created by the chart.
+gameNamespace: ""
 
 # The one Spawnpoint image. Controller, api and version watcher run it, and the controller passes the
 # same reference on (SPAWNPOINT_IMAGE) to the build verifier, rcon-init and sidecar containers it
@@ -14,9 +25,10 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
-# Pull secrets (the registry is private): the chart's own pods, and through --image-pull-secrets
-# also the pods the controller creates with the Spawnpoint image (build verification pod, game
-# server pods with rcon-init, sidecar and token-claim). The Secrets must exist in the namespace.
+# Pull secrets (the registry is private): the chart's own pods in the release namespace, and through
+# --image-pull-secrets also the pods the controller creates with the Spawnpoint image in the game
+# namespace (build verification pod, game server pods with rcon-init, sidecar and token-claim). The
+# Secrets must exist in both namespaces under the same name.
 imagePullSecrets: []
 
 # Third-party images, pinned by digest (spec §9). cs2 is the game server image of the fleets and the
@@ -43,11 +55,11 @@ crds:
 controller:
   # Leader election is always on; more than one replica only adds a standby.
   replicas: 1
-  # Namespace-specific settings (spec §6, §8).
+  # Settings of the game namespace (spec §6, §8).
   goldenPVC:
     name: cs2-golden
-    # Create the golden PVC with the chart (kept on uninstall). Leave false when it exists already:
-    # Helm cannot adopt it without takeOwnership.
+    # Create the golden PVC with the chart, in the game namespace (kept on uninstall). Leave false
+    # when it exists already: Helm cannot adopt it without takeOwnership.
     create: false
     storageClass: ceph-rbd-retain
     size: 200Gi
@@ -83,13 +95,14 @@ controller:
   # Webhook delivery to Konventix (spec §7). Empty url disables webhooks.
   webhook:
     url: ""
-    # Existing Secret with the HMAC secret, mounted as a file (--webhook-secret-file).
+    # Existing Secret in the release namespace with the HMAC secret, mounted as a file
+    # (--webhook-secret-file).
     existingSecret: spawnpoint-webhook
     secretKey: secret
     giveUp: 1h
   # Steam Web API key for the SteamServerAccount controller (M8, spec §6.5). The Secret comes from
-  # the ExternalSecret spawnpoint-steam in fleet-workloads; only the controller reads it (spec §12).
-  # optional: the pod starts without it (cs2-dev, kind).
+  # the ExternalSecret spawnpoint-steam in fleet-workloads, in the release namespace; only the
+  # controller reads it (spec §12). optional: the pod starts without it (dev, kind).
   steam:
     existingSecret: spawnpoint-steam
     secretKey: STEAM_API_KEY
@@ -118,7 +131,7 @@ api:
     issuerURL: ""
     audience: ""
   service:
-    # Konventix calls http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7).
+    # Konventix calls http://spawnpoint-api.<release namespace>.svc.cluster.local (spec §7).
     name: spawnpoint-api
     port: 80
   # Ingress on the internal face for Konventix outside the cluster (spec §7, §12). Only the path
@@ -129,7 +142,7 @@ api:
   ingress:
     enabled: false
     className: nginx
-    # cs2: spawnpoint-api.cloud.sxcs.de, cs2-dev: spawnpoint-api-dev.cloud.sxcs.de
+    # spawnpoint: spawnpoint-api.cloud.sxcs.de, spawnpoint-dev: spawnpoint-api-dev.cloud.sxcs.de
     host: spawnpoint-api.cloud.sxcs.de
     tlsSecretName: spawnpoint-api-tls
     annotations:
@@ -139,13 +152,14 @@ api:
   pdb:
     minAvailable: 1
   # Internal endpoints for game server pods (token claim, M8, spec §7): --internal-bind-address,
-  # an extra Service port, reachable from the pods in the release namespace. Needed whenever a
-  # template runs with steamToken required; the controller points token-claim at
-  # http://<service.name>.<namespace>.svc.cluster.local:<port>.
+  # an extra Service port, reachable from the pods in the game namespace (NetworkPolicy). Needed
+  # whenever a template runs with steamToken required; the controller points token-claim at
+  # http://<service.name>.<release namespace>.svc.cluster.local:<port>.
   internal:
     enabled: true
     port: 8082
-    # ServiceAccount of the game server pods (Agones' SDK ServiceAccount, --gameserver-service-account).
+    # ServiceAccount of the game server pods in the game namespace (Agones' SDK ServiceAccount,
+    # --gameserver-service-account).
     gameServerServiceAccount: agones-sdk
   extraArgs: []
   extraEnv: []
@@ -163,8 +177,9 @@ api:
 # Read-only status page (role ui, spec §13 "Status-Oberfläche", docs/ui.md): health traffic light,
 # servers, leases, builds, Steam pool. No login of its own: it is reachable only through the internal
 # ingress (class nginx, 10.0.0.0/8 whitelist) and its NetworkPolicy admits only that ingress
-# controller (networkPolicy.internalIngressFrom). It reads the CRDs, GameServers, Fleets, the game server Services, the leader Lease, the
-# api Deployment and WebhookGaveUp events; its Role has no Secrets.
+# controller (networkPolicy.internalIngressFrom). It reads the CRs, GameServers, Fleets, the game
+# server Services and WebhookGaveUp events in the game namespace, the controller's Lease and the api
+# Deployment in the release namespace; its Roles have no Secrets.
 ui:
   enabled: false
   # Size of the MetalLB pool of the game server Services (gameserver: 10.99.142.110-150), shown as
@@ -200,7 +215,8 @@ ui:
   affinity: {}
   podAnnotations: {}
 
-# Version watcher CronJob (spec §6.4): creates GameBuild cs2-<buildid> for a new Steam build.
+# Version watcher CronJob (spec §6.4) in the release namespace: creates GameBuild cs2-<buildid> in
+# the game namespace for a new Steam build (its Role is bound there).
 versionWatcher:
   enabled: true
   schedule: "*/5 * * * *"
@@ -220,8 +236,9 @@ versionWatcher:
     limits:
       memory: 512Mi
 
-# Pod-level NetworkPolicies (spec §12). Ingress only: the API from Konventix, metrics from the
-# monitoring namespace. Egress stays open on purpose: the controller talks to the Kubernetes API,
+# Pod-level NetworkPolicies for the pods in the release namespace (spec §12). Ingress only: the API
+# from Konventix, metrics from the monitoring namespace, the api's internal claim port from the game
+# namespace (gameNamespace, always when api.internal.enabled). Egress stays open on purpose: the controller talks to the Kubernetes API,
 # Steam, Konventix (webhooks) and the api to Authentik (JWKS); none of those has a stable address
 # a policy could name.
 networkPolicy:
@@ -252,8 +269,10 @@ networkPolicy:
 # - VMRule spawnpoint with the alerts of docs/operations.md, every rule labelled team: spawnpoint.
 #   Alertmanager has no route for that team yet: they go to its default receiver.
 # - One GrafanaDashboard per files/dashboards/*.json (Overview, Logs, Game servers). Their uids are
-#   fixed and they cover every namespace through a variable: enable dashboards in one release per
-#   Grafana only (cs2), set monitoring.dashboards.enabled false in the others (cs2-dev).
+#   fixed and they cover every release through two variables (namespace: the release namespace of
+#   Spawnpoint's pods and metrics; game_namespace: the game server, build and verification pods):
+#   enable dashboards in one release per Grafana only (spawnpoint), set monitoring.dashboards.enabled
+#   false in the others (spawnpoint-dev).
 monitoring:
   enabled: false
   scrape:

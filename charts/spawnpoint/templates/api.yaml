@@ -47,13 +47,15 @@ spec:
           command: ["/manager"]
           args:
             - --role=api
-            - --namespace={{ .Release.Namespace }}
+            # The game namespace: leases, templates, builds, credentials and token Secrets.
+            - --namespace={{ include "spawnpoint.gameNamespace" . }}
             # One listener for /v1, /healthz, /readyz and /metrics (spec §7).
             - --api-bind-address=:8080
             - --oidc-issuer-url={{ required "api.oidc.issuerURL is required" $a.oidc.issuerURL }}
             - --oidc-audience={{ required "api.oidc.audience is required" $a.oidc.audience }}
             {{- if $a.internal.enabled }}
-            # Token claim of the game server pods (spec §7), its own port for the NetworkPolicy.
+            # Token claim of the game server pods (spec §7), its own port for the NetworkPolicy. The
+            # callers are the pods of ServiceAccount <gameServerServiceAccount> in the game namespace.
             - --internal-bind-address=:{{ $a.internal.port }}
             - --gameserver-service-account={{ $a.internal.gameServerServiceAccount }}
             {{- else }}

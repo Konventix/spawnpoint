@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Creates a local kind cluster that mirrors the parts of the RKE2 cluster Spawnpoint depends on:
 #   - Kubernetes 1.35 (RKE2 runs 1.35.7)
-#   - Agones 1.61.0, game servers in namespace cs2, allocator and ping disabled
+#   - Agones 1.61.0, game servers in namespace cs2 (the game namespace), allocator and ping disabled
+#   - namespace spawnpoint, the release namespace make kind-deploy installs the chart into
 #   - VolumeSnapshot CRDs + snapshot-controller and csi-driver-host-path as a stand-in for ceph-csi-rbd,
 #     exposed under the same class names the cluster uses (ceph-rbd, ceph-rbd-retain, csi-rbd-snap)
 #   - MetalLB 0.16.1 (L2) with an address pool "gameserver" from the kind docker network, so the
@@ -26,6 +27,8 @@ AGONES_VERSION="${AGONES_VERSION:-1.61.0}"
 SNAPSHOTTER_VERSION="${SNAPSHOTTER_VERSION:-v8.6.0}"
 HOSTPATH_VERSION="${HOSTPATH_VERSION:-v1.18.0}"
 GAMESERVER_NAMESPACE="${GAMESERVER_NAMESPACE:-cs2}"
+# Spawnpoint's own namespace (make kind-deploy); the game namespace above holds what it manages.
+RELEASE_NAMESPACE="${RELEASE_NAMESPACE:-spawnpoint}"
 # Same MetalLB version as the RKE2 cluster. The pool has the cluster's name; its range comes from
 # the kind docker network unless METALLB_RANGE is set ("first-last").
 METALLB_VERSION="${METALLB_VERSION:-v0.16.1}"
@@ -148,6 +151,7 @@ echo "--- Agones $AGONES_VERSION"
 "$HELM" repo add agones https://agones.dev/chart/stable >/dev/null 2>&1 || true
 "$HELM" repo update agones >/dev/null
 k create namespace "$GAMESERVER_NAMESPACE" --dry-run=client -o yaml | k apply -f -
+k create namespace "$RELEASE_NAMESPACE" --dry-run=client -o yaml | k apply -f -
 "$HELM" --kube-context "$CTX" upgrade --install agones agones/agones \
   --version "$AGONES_VERSION" -n agones-system --create-namespace \
   --set "gameservers.namespaces={${GAMESERVER_NAMESPACE}}" \

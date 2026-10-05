@@ -28,6 +28,8 @@ import (
 
 // Defaults for BuildConfig, matching the RKE2 cluster (spec §6.3, §8).
 const (
+	// DefaultNamespace is the game namespace (spec §5): the CRs and everything the controller
+	// manages. Spawnpoint itself runs in its own release namespace (spec §3).
 	DefaultNamespace           = "cs2"
 	DefaultGoldenPVC           = "cs2-golden"
 	DefaultVolumeSnapshotClass = "csi-rbd-snap"

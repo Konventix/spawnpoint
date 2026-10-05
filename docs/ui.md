@@ -34,12 +34,12 @@ The overall light is the worst of these checks (`ok`, `warn` = "Degraded", `crit
 | `webhooks` | | a `WebhookGaveUp` event in the last hour (`--ui-webhook-window`) |
 | `addresses` | a template reports `PoolExhausted` | ≥ 90 % of the pool (`--ui-address-pool-size`, 41) in use |
 
-Addresses count the per-GameServer Services of this namespace that have an IP; with `cs2` and `cs2-dev`
-sharing the pool, each page sees only its own namespace's share.
+Addresses count the per-GameServer Services of the game namespace that have an IP; with `cs2` and
+`cs2-dev` sharing the pool, each page sees only its own namespace's share.
 
 ## Layout
 
-A sticky header with "Spawnpoint", the namespace and the overall light (also the favicon colour and
+A sticky header with "Spawnpoint", the game namespace and the overall light (also the favicon colour and
 the tab title), and tabs for the pages. The overview opens with the health panel (big light, one line
 per check), then template cards with three large numbers, then tiles. Tables turn into one card per
 row below 720 px (labels from `data-label`), so the phone never scrolls sideways; above 1600 px the
@@ -67,7 +67,9 @@ external fonts or CDNs, so the page works in the LAN without internet.
   `networkPolicy.internalIngressFrom`).
 - **Read-only:** only `GET` and `HEAD`, everything else is 405. RBAC: Role `spawnpoint-ui` from the
   markers in `internal/ui/rbac.go` (`config/rbac/ui/role.yaml`), `get`/`list`/`watch` on the four CRDs,
-  GameServers, Fleets, Services, Leases, Deployments and `events.k8s.io` Events in the namespace. **No
+  GameServers, Fleets, Services and `events.k8s.io` Events in the game namespace (Role `spawnpoint-ui`),
+  the controller's leader election Lease and the api Deployment in the release namespace (Role
+  `spawnpoint-ui-release`; the cache watches only those two objects there, by name). **No
   Secrets, ConfigMaps or Pods.** The server additionally refuses any Secret read in code.
 - **No credentials on the page:** the cache transform drops the `agones.dev/sdk-rcon-password`
   annotation and the pod templates of GameServers and Fleets before anything is stored; the views copy
@@ -104,7 +106,7 @@ ui:
   ingress:
     enabled: true
     className: nginx
-    host: spawnpoint.cloud.sxcs.de    # cs2-dev: spawnpoint-dev.cloud.sxcs.de
+    host: spawnpoint.cloud.sxcs.de    # dev release: spawnpoint-dev.cloud.sxcs.de
     tlsSecretName: spawnpoint-ui-tls
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
@@ -115,7 +117,9 @@ ui:
 `10.97.142.200`, exactly like `tmt.cloud.sxcs.de` (fleet-workloads `apps/tmt2/tmt2.yaml`). The
 certificate comes from cert-manager (DNS-01) regardless.
 
-Flags of the role: `--ui-bind-address` (`:8080`), `--namespace`, `--ui-leader-lease`
+Flags of the role: `--ui-bind-address` (`:8080`), `--namespace` (the game namespace),
+`--release-namespace` (default `$POD_NAMESPACE`, which the chart sets from the Downward API; where
+`--ui-leader-lease` and `--ui-api-deployment` are looked up), `--ui-leader-lease`
 (`f059856e.sxcs.de`), `--ui-api-deployment` (`spawnpoint-api`), `--ui-address-pool-size` (41),
 `--ui-webhook-window` (1h), `--ui-refresh` (10s), `--ui-timezone` (`Europe/Berlin`).
 
@@ -124,12 +128,14 @@ Flags of the role: `--ui-bind-address` (`:8080`), `--namespace`, `--ui-leader-le
 - `internal/ui`: envtest with all four CRDs and the Agones CRDs: every page and the summary render
   from seeded objects, health rules (table test), lease filter, read-only (405), probes, security
   headers, the cache options against a real API server (field selector on Event `reason`, label
-  selector on Services, RCON annotation stripped), a credentials Secret, GSLT Secrets and the RCON
+  selector on Services, RCON annotation stripped, Lease and api Deployment only from the release
+  namespace, no CR from it), a credentials Secret, GSLT Secrets and the RCON
   annotation never appear, only the watched types are read.
 - `test/chart`: Deployment, Service, Ingress (class, host, TLS, whitelist), NetworkPolicy (only
-  ingress-nginx in kube-system), Role equals the generated rules and has no Secrets.
+  ingress-nginx in kube-system), both Roles equal the generated rules (game and release namespace)
+  and have no Secrets.
 - kind: `make kind-deploy` installs the ui (values-dev.yaml, Ingress off in kind) and runs
   `hack/kind-ui-smoke.sh` while its lease is Ready; `make kind-ui-smoke` runs it alone against the
   installed release: pages and summary through a port-forward, headers, 405 on writes, leader and api
-  ok, the lease listed, no value of any Secret in the namespace on any page, NetworkPolicy (reachable
+  ok, the lease listed, no value of any Secret in the game or the release namespace on any page, NetworkPolicy (reachable
   from a pod labelled like ingress-nginx in kube-system, not from default), no RBAC errors.

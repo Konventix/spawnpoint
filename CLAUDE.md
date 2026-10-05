@@ -23,8 +23,17 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
   VMRule with `team: spawnpoint`, GrafanaDashboards), metrics, alerts with runbooks and LogsQL in
   `docs/operations.md`. A new alert needs a `### <AlertName>` section there (test/chart checks it);
   every `spawnpoint_*` metric a rule or dashboard uses must exist in `internal/`. All roles and the
-  containers the controller creates log JSON to stdout; never log credentials. The chart grants the controller's generated ClusterRole rules as a Role in the
-  release namespace; never write RBAC rules or CRD schemas into a template.
+  containers the controller creates log JSON to stdout; never log credentials.
+- Two namespaces (spec §3, §5, §19 "Namespaces und Rancher-Projekte", `docs/deployment.md`): the
+  release namespace (`spawnpoint`/`spawnpoint-dev`, `.Release.Namespace`) holds Spawnpoint itself
+  (Deployments, Services, Ingresses, NetworkPolicies, monitoring, leader election Lease, the Secrets it
+  reads); the game namespace (`cs2`/`cs2-dev`, chart value `gameNamespace`) holds the CRs and
+  everything the controller manages. Every role's `--namespace` is the game namespace; the release
+  namespace comes from `--release-namespace` (default `$POD_NAMESPACE`, falls back to `--namespace`
+  for local runs). The chart grants the controller's generated ClusterRole rules (and the api/ui
+  Roles) as Roles in the game namespace bound to the ServiceAccounts in the release namespace; a
+  generated Role of marker namespace `spawnpoint` goes into the release namespace (ui: Lease and api
+  Deployment). Never write RBAC rules or CRD schemas into a template.
 
 ## Commands
 
@@ -38,7 +47,8 @@ make generate-api  # internal/api/gen + internalgen from api/openapi/{spawnpoint
 make lint          # golangci-lint (lint-fix to auto-fix)
 make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-hostpath,
                    # StorageClasses ceph-rbd/ceph-rbd-retain, VolumeSnapshotClass csi-rbd-snap,
-                   # tainted gameserver node, namespace cs2, MetalLB 0.16.1 with pool gameserver
+                   # tainted gameserver node, namespaces cs2 (game) and spawnpoint (release),
+                   # MetalLB 0.16.1 with pool gameserver
 make kind-smoke    # golden PVC -> snapshot -> clone in an Agones GameServer
 make kind-build-smoke  # GameBuild controller (local binary, fake steamcmd, local Spawnpoint image as
                        # verifier and fake CS2 loaded into kind) -> Pending ... Verified
@@ -54,9 +64,11 @@ make kind-token-smoke  # token pool (M8): controller locally with a dev-only fak
                        # (hack/tokensmoke), api role in kind (its generated Role/ClusterRole): pool grows,
                        # token-claim init container claims via TokenReview, GameServer Ready with its own
                        # GSLT (hash checked in fake CS2), bufferSize 0 releases the account
-make kind-deploy   # the Helm chart into kind (local image, values-dev.yaml + hack/kind-deploy-values.yaml,
-                   # fake issuer and webhook receiver as pods): both Deployments ready, leader Lease,
-                   # probes, metrics, NetworkPolicy, build -> template -> lease through the Service.
+make kind-deploy   # the Helm chart into namespace spawnpoint with gameNamespace cs2 (local image,
+                   # values-dev.yaml + hack/kind-deploy-values.yaml, fake issuer and webhook receiver
+                   # as pods): Deployments ready, leader Lease in spawnpoint, RoleBindings in cs2,
+                   # probes, metrics, NetworkPolicies (internal port only from cs2),
+                   # build -> template -> lease through the Service.
                    # The release stays installed; run make kind-undeploy before the other kind-*-smoke
 make kind-ui-smoke # status UI of the installed release (kind-deploy runs it too): pages, summary, headers,
                    # read-only, no Secret values on any page, NetworkPolicy (only ingress-nginx pods)
@@ -92,7 +104,10 @@ Only report success once `make test` and `make lint` pass.
 - No hostPorts. Each GameServer gets its own `LoadBalancer` Service from MetalLB pool `gameserver`
   (fixed ports 27015 UDP/TCP, 27020 UDP for CSTV), created by the controller. The player-facing
   address is that Service IP, not `GameServer.status.address` (that is the node IP).
-- Game server pods: namespace `cs2`, nodeSelector + toleration `sxcs.de/workload=gameserver`.
+- Game server pods: game namespace `cs2` (dev `cs2-dev`), nodeSelector + toleration
+  `sxcs.de/workload=gameserver`. Spawnpoint itself runs in `spawnpoint` (dev `spawnpoint-dev`).
+- The image pull secret must exist in both namespaces: the chart's pods use `imagePullSecrets`, the
+  pods the controller creates in the game namespace get the same names via `--image-pull-secrets`.
 - Game files: generic ephemeral volume cloned from a `VolumeSnapshot` (class `csi-rbd-snap`) of the
   golden PVC (`ceph-rbd-retain`); clones use `ceph-rbd`.
 - Agones allocator service is not installed; allocate via `GameServerAllocation` through the

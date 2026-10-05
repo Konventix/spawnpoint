@@ -1,5 +1,6 @@
-{{- /* Ingress policies for the chart's own pods (spec §12). Egress is not restricted (values.yaml).
-Kubelet probes are not affected (host traffic). The game server pods are not selected here. */ -}}
+{{- /* Ingress policies for the chart's own pods in the release namespace (spec §12). Egress is not
+restricted (values.yaml). Kubelet probes are not affected (host traffic). The game server pods live in
+the game namespace and are not selected here; they are only a source (internal claim port). */ -}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
 apiVersion: networking.k8s.io/v1
@@ -37,9 +38,12 @@ spec:
           protocol: TCP
     {{- end }}
     {{- if .Values.api.internal.enabled }}
-    # Internal endpoints (token claim) for the game server pods in this namespace.
+    # Internal endpoints (token claim) for the game server pods in the game namespace. The claim
+    # itself checks the pod's ServiceAccount token (TokenReview); this only keeps others off the port.
     - from:
-        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "spawnpoint.gameNamespace" . }}
       ports:
         - port: internal
           protocol: TCP

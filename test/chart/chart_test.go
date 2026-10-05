@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -181,26 +183,37 @@ func triples(rules []rbacv1.PolicyRule) []string {
 	return out
 }
 
-func generatedRules(t *testing.T, file string) []rbacv1.PolicyRule {
+// releaseMarkerNamespace is the marker namespace that stands for the release namespace
+// (templates/_helpers.tpl, spawnpoint.releaseMarkerNamespace); every other generated rule is for the
+// game namespace.
+const releaseMarkerNamespace = "spawnpoint"
+
+// generatedRules returns the rules of a generated RBAC file: those for the game namespace
+// (ClusterRole and Roles of any marker namespace but spawnpoint) and those for the release namespace
+// (Roles of marker namespace spawnpoint).
+func generatedRules(t *testing.T, file string) (game, release []rbacv1.PolicyRule) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repoRoot, file))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// controller-gen writes one document per scope (ClusterRole and/or Role); take the rules of all.
+	// controller-gen writes one document per scope (ClusterRole and one Role per namespace).
 	docs := regexp.MustCompile(`(?m)^---\s*$`).Split(string(data), -1)
-	rules := make([]rbacv1.PolicyRule, 0, len(docs))
 	for _, doc := range docs {
 		var role rbacv1.ClusterRole // Role and ClusterRole share the rules field.
 		if err := utilyaml.Unmarshal([]byte(doc), &role); err != nil {
 			t.Fatalf("decode %s: %v", file, err)
 		}
-		rules = append(rules, role.Rules...)
+		if role.Kind == "Role" && role.Namespace == releaseMarkerNamespace {
+			release = append(release, role.Rules...)
+		} else {
+			game = append(game, role.Rules...)
+		}
 	}
-	if len(rules) == 0 {
+	if len(game)+len(release) == 0 {
 		t.Fatalf("%s has no rules", file)
 	}
-	return rules
+	return game, release
 }
 
 func isClusterScoped(triple string) bool {
@@ -210,20 +223,36 @@ func isClusterScoped(triple string) bool {
 	return clusterScoped[group+"/"+resource]
 }
 
+// The generated rules are granted in the game namespace (Roles there, bound to the ServiceAccounts
+// in the release namespace); the ui's release-namespace rules go into spawnpoint-ui-release.
 func TestRBACMatchesGeneratedRules(t *testing.T) {
-	const ns = "cs2-test"
-	objs := render(t, ns, chartDir+"/ci/prod-values.yaml")
+	const ns, game = "spawnpoint-test", "cs2-test"
+	objs := render(t, ns, chartDir+"/ci/prod-values.yaml", writeValues(t, "gameNamespace: "+game))
 	for role, file := range map[string]string{
 		"controller": "config/rbac/role.yaml",
 		"api":        "config/rbac/api/role.yaml",
 		"ui":         "config/rbac/ui/role.yaml",
 	} {
 		t.Run(role, func(t *testing.T) {
-			want := triples(generatedRules(t, file))
+			gameRules, releaseRules := generatedRules(t, file)
+			want := triples(gameRules)
+			if len(releaseRules) > 0 {
+				var rr rbacv1.Role
+				into(t, mustFind(t, objs, "Role", "spawnpoint-"+role+"-release"), &rr)
+				if rr.Namespace != ns {
+					t.Errorf("Role spawnpoint-%s-release in namespace %q, want the release namespace %q", role, rr.Namespace, ns)
+				}
+				if got, w := triples(rr.Rules), triples(releaseRules); !reflect.DeepEqual(got, w) {
+					t.Errorf("release namespace rules differ from %s (run make manifests)\n got: %v\nwant: %v", file, got, w)
+				}
+				checkBinding(t, objs, "spawnpoint-"+role+"-release", "spawnpoint-"+role, ns, ns)
+			} else if _, ok := find(t, objs, "Role", "spawnpoint-"+role+"-release"); ok {
+				t.Errorf("Role spawnpoint-%s-release rendered without release namespace rules in %s", role, file)
+			}
 			var r rbacv1.Role
 			into(t, mustFind(t, objs, "Role", "spawnpoint-"+role), &r)
-			if r.Namespace != ns {
-				t.Errorf("Role spawnpoint-%s in namespace %q, want the release namespace %q", role, r.Namespace, ns)
+			if r.Namespace != game {
+				t.Errorf("Role spawnpoint-%s in namespace %q, want the game namespace %q", role, r.Namespace, game)
 			}
 			got := triples(r.Rules)
 			for _, tr := range got {
@@ -248,13 +277,102 @@ func TestRBACMatchesGeneratedRules(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("rendered rules differ from %s (run make manifests)\n got: %v\nwant: %v", file, got, want)
 			}
-			var rb rbacv1.RoleBinding
-			into(t, mustFind(t, objs, "RoleBinding", "spawnpoint-"+role), &rb)
-			if rb.RoleRef.Name != "spawnpoint-"+role || len(rb.Subjects) != 1 ||
-				rb.Subjects[0].Name != "spawnpoint-"+role || rb.Subjects[0].Namespace != ns {
-				t.Errorf("RoleBinding spawnpoint-%s: roleRef %v subjects %v", role, rb.RoleRef, rb.Subjects)
-			}
+			checkBinding(t, objs, "spawnpoint-"+role, "spawnpoint-"+role, game, ns)
 		})
+	}
+}
+
+// checkBinding checks that RoleBinding name in namespace bindNS grants Role name to ServiceAccount sa
+// of the release namespace ns.
+func checkBinding(t *testing.T, objs []object, name, sa, bindNS, ns string) {
+	t.Helper()
+	var rb rbacv1.RoleBinding
+	into(t, mustFind(t, objs, "RoleBinding", name), &rb)
+	if rb.Namespace != bindNS || rb.RoleRef.Kind != "Role" || rb.RoleRef.Name != name || len(rb.Subjects) != 1 ||
+		rb.Subjects[0].Kind != "ServiceAccount" || rb.Subjects[0].Name != sa || rb.Subjects[0].Namespace != ns {
+		t.Errorf("RoleBinding %s in %q: roleRef %v subjects %v, want ServiceAccount %s/%s in %s",
+			name, rb.Namespace, rb.RoleRef, rb.Subjects, ns, sa, bindNS)
+	}
+}
+
+// Managed resources (spec §5): only Roles in the game namespace may grant them. Spawnpoint's own
+// objects (leader election Lease, api Deployment): only Roles in the release namespace. Every
+// ServiceAccount lives in the release namespace.
+func TestRoleNamespaces(t *testing.T) {
+	const ns, game = "spawnpoint", "cs2"
+	objs := render(t, ns, chartDir+"/ci/prod-values.yaml")
+	managedGroups := map[string]bool{
+		"spawnpoint.sxcs.de": true, "agones.dev": true, "autoscaling.agones.dev": true,
+		"allocation.agones.dev": true, "snapshot.storage.k8s.io": true, "batch": true,
+	}
+	managedCore := map[string]bool{
+		"secrets": true, "pods": true, "services": true, "configmaps": true, "persistentvolumeclaims": true,
+	}
+	ownGroups := map[string]bool{"coordination.k8s.io": true, "apps": true}
+	inRelease := map[string]bool{}
+	for _, o := range objs {
+		switch o.Kind {
+		case "ServiceAccount":
+			var sa corev1.ServiceAccount
+			into(t, o, &sa)
+			if sa.Namespace != ns {
+				t.Errorf("ServiceAccount %s in %q, want the release namespace", sa.Name, sa.Namespace)
+			}
+		case "Role":
+			var r rbacv1.Role
+			into(t, o, &r)
+			switch r.Namespace {
+			case ns:
+				inRelease[r.Name] = true
+				for _, rule := range r.Rules {
+					for _, g := range rule.APIGroups {
+						for _, res := range rule.Resources {
+							if managedGroups[g] || (g == "" && managedCore[res]) {
+								t.Errorf("Role %s in the release namespace grants managed %s/%s", r.Name, g, res)
+							}
+						}
+					}
+				}
+			case game:
+				for _, rule := range r.Rules {
+					for _, g := range rule.APIGroups {
+						if ownGroups[g] {
+							t.Errorf("Role %s in the game namespace grants %s %v (Spawnpoint's own objects)", r.Name, g, rule.Resources)
+						}
+					}
+				}
+			default:
+				t.Errorf("Role %s in namespace %q, neither release nor game namespace", r.Name, r.Namespace)
+			}
+		case "RoleBinding":
+			var rb rbacv1.RoleBinding
+			into(t, o, &rb)
+			for _, s := range rb.Subjects {
+				if s.Namespace != ns {
+					t.Errorf("RoleBinding %s/%s binds %s/%s outside the release namespace", rb.Namespace, rb.Name, s.Namespace, s.Name)
+				}
+			}
+		}
+	}
+	want := map[string]bool{"spawnpoint-leader-election": true, "spawnpoint-ui-release": true}
+	if !reflect.DeepEqual(inRelease, want) {
+		t.Errorf("Roles in the release namespace %v, want %v", inRelease, want)
+	}
+	// The golden PVC belongs to the game namespace like the build Jobs that mount it.
+	var pvc corev1.PersistentVolumeClaim
+	into(t, mustFind(t, objs, "PersistentVolumeClaim", "cs2-golden"), &pvc)
+	if pvc.Namespace != game {
+		t.Errorf("golden PVC in %q, want the game namespace %q", pvc.Namespace, game)
+	}
+}
+
+// gameNamespace is required: without it the chart does not render.
+func TestGameNamespaceRequired(t *testing.T) {
+	args := []string{"template", "spawnpoint", chartDir, "--namespace", "spawnpoint",
+		"-f", chartDir + "/ci/prod-values.yaml", "--set", "gameNamespace="}
+	out, err := exec.Command(helm(t), args...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "gameNamespace is required") {
+		t.Errorf("helm template without gameNamespace: err %v, output %s", err, out)
 	}
 }
 
@@ -302,7 +420,7 @@ func TestCRDsMatchGenerated(t *testing.T) {
 }
 
 // A marker on a cluster-scoped resource (TokenReview for the token claim, M8) cannot go into a
-// Role; the chart moves it into a ClusterRole named after the namespace.
+// Role; the chart moves it into a ClusterRole named after the release namespace.
 func TestClusterScopedRulesSplit(t *testing.T) {
 	chart := filepath.Join(t.TempDir(), "spawnpoint")
 	if out, err := exec.Command("cp", "-r", chartDir, chart).CombinedOutput(); err != nil {
@@ -318,12 +436,12 @@ func TestClusterScopedRulesSplit(t *testing.T) {
 	if err := os.WriteFile(rolePath, append(data, []byte(extra)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	objs := renderChart(t, chart, "cs2", chartDir+"/ci/prod-values.yaml")
+	objs := renderChart(t, chart, "spawnpoint", chartDir+"/ci/prod-values.yaml")
 	var role rbacv1.Role
 	into(t, mustFind(t, objs, "Role", "spawnpoint-controller"), &role)
 	var cr rbacv1.ClusterRole
-	into(t, mustFind(t, objs, "ClusterRole", "spawnpoint-controller-cs2"), &cr)
-	mustFind(t, objs, "ClusterRoleBinding", "spawnpoint-controller-cs2")
+	into(t, mustFind(t, objs, "ClusterRole", "spawnpoint-controller-spawnpoint"), &cr)
+	mustFind(t, objs, "ClusterRoleBinding", "spawnpoint-controller-spawnpoint")
 	roleTriples, crTriples := strings.Join(triples(role.Rules), " "), triples(cr.Rules)
 	if strings.Contains(roleTriples, "tokenreviews") || !strings.Contains(roleTriples, "/pods:create") {
 		t.Errorf("Role rules %s", roleTriples)
@@ -343,12 +461,15 @@ func writeValues(t *testing.T, content string) string {
 }
 
 func TestWorkloads(t *testing.T) {
-	for name, values := range map[string][]string{
-		"prod": {chartDir + "/ci/prod-values.yaml"},
-		"dev":  {chartDir + "/values-dev.yaml"},
+	for name, tc := range map[string]struct {
+		ns, game string
+		values   []string
+	}{
+		"prod": {"spawnpoint", "cs2", []string{chartDir + "/ci/prod-values.yaml"}},
+		"dev":  {"spawnpoint-dev", "cs2-dev", []string{chartDir + "/values-dev.yaml"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs := render(t, "cs2", values...)
+			objs := render(t, tc.ns, tc.values...)
 			var controller, api appsv1.Deployment
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-controller"), &controller)
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-api"), &api)
@@ -367,10 +488,22 @@ func TestWorkloads(t *testing.T) {
 				t.Errorf("controller replicas %d", *controller.Spec.Replicas)
 			}
 			args := strings.Join(controller.Spec.Template.Spec.Containers[0].Args, " ")
-			for _, want := range []string{"--role=controller", "--leader-elect=true", "--namespace=cs2"} {
+			for _, want := range []string{"--role=controller", "--leader-elect=true", "--namespace=" + tc.game + " "} {
 				if !strings.Contains(args, want) {
 					t.Errorf("controller args lack %s: %s", want, args)
 				}
+			}
+			// Every role works on the game namespace; the controller's Lease goes into the pod's
+			// own namespace (POD_NAMESPACE, the default of --release-namespace).
+			apiArgs := strings.Join(api.Spec.Template.Spec.Containers[0].Args, " ")
+			if !strings.Contains(apiArgs, "--namespace="+tc.game+" ") {
+				t.Errorf("api args lack --namespace=%s: %s", tc.game, apiArgs)
+			}
+			if !podNamespaceEnv(controller.Spec.Template.Spec.Containers[0]) {
+				t.Errorf("controller lacks POD_NAMESPACE from the Downward API")
+			}
+			if strings.Contains(args, "--release-namespace") {
+				t.Errorf("controller args set --release-namespace; it comes from POD_NAMESPACE: %s", args)
 			}
 			for _, d := range []appsv1.Deployment{controller, api} {
 				checkPod(t, d.Name, d.Spec.Template.Spec)
@@ -382,12 +515,12 @@ func TestWorkloads(t *testing.T) {
 			}
 			// Token claim (M8): the api serves the internal port that the controller points
 			// token-claim at, and the Service and NetworkPolicy expose it.
-			apiArgs := strings.Join(api.Spec.Template.Spec.Containers[0].Args, " ")
 			if !strings.Contains(apiArgs, "--internal-bind-address=:8082") ||
 				!strings.Contains(apiArgs, "--gameserver-service-account=agones-sdk") {
 				t.Errorf("api args lack the internal listener: %s", apiArgs)
 			}
-			if !strings.Contains(args, "--internal-api-url=http://spawnpoint-api.cs2.svc.cluster.local:8082") ||
+			// The game server pods (game namespace) reach the api in the release namespace.
+			if !strings.Contains(args, "--internal-api-url=http://spawnpoint-api."+tc.ns+".svc.cluster.local:8082") ||
 				!strings.Contains(args, "--steam-token=") {
 				t.Errorf("controller args lack the token claim settings: %s", args)
 			}
@@ -408,6 +541,31 @@ func TestWorkloads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The api's internal claim port admits the game namespace (where the game server pods run), not
+// the release namespace's own pods; the policy itself lives in the release namespace.
+func TestInternalClaimNetworkPolicy(t *testing.T) {
+	objs := render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml")
+	var np networkingv1.NetworkPolicy
+	into(t, mustFind(t, objs, "NetworkPolicy", "spawnpoint-api"), &np)
+	if np.Namespace != "spawnpoint" {
+		t.Errorf("NetworkPolicy spawnpoint-api in %q, want the release namespace", np.Namespace)
+	}
+	var found bool
+	for _, rule := range np.Spec.Ingress {
+		if len(rule.Ports) != 1 || rule.Ports[0].Port == nil || rule.Ports[0].Port.String() != "internal" {
+			continue
+		}
+		found = true
+		if len(rule.From) != 1 || rule.From[0].PodSelector != nil || rule.From[0].NamespaceSelector == nil ||
+			!maps.Equal(rule.From[0].NamespaceSelector.MatchLabels, map[string]string{"kubernetes.io/metadata.name": "cs2"}) {
+			t.Errorf("internal port peers %+v, want only namespace cs2", rule.From)
+		}
+	}
+	if !found {
+		t.Errorf("NetworkPolicy spawnpoint-api has no rule for the internal port")
 	}
 }
 
@@ -432,6 +590,16 @@ func TestInternalDisabledAndNoPullSecrets(t *testing.T) {
 	if len(svc.Spec.Ports) != 1 {
 		t.Errorf("Service ports %v", svc.Spec.Ports)
 	}
+}
+
+// podNamespaceEnv reports whether c gets POD_NAMESPACE from metadata.namespace.
+func podNamespaceEnv(c corev1.Container) bool {
+	for _, e := range c.Env {
+		if e.Name == "POD_NAMESPACE" {
+			return e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.namespace"
+		}
+	}
+	return false
 }
 
 func env(c corev1.Container, name string) string {

@@ -17,7 +17,8 @@ limitations under the License.
 package api
 
 // RBAC of the api role (spec §7, §12). `make manifests` generates config/rbac/api/role.yaml (Role
-// spawnpoint-api, namespace cs2) from these markers in a controller-gen run of its own, so they
+// spawnpoint-api, namespace cs2 = the game namespace, which the chart substitutes) from these
+// markers in a controller-gen run of its own, so they
 // never end up in the controller's role. Secrets: get only (credentials Secrets, read past the
 // cache); RBAC cannot narrow it to the "<lease>-credentials" names. The token claim (internal
 // listener, spec §7) adds pods and GameServers get, SteamServerAccounts get/list and status patch

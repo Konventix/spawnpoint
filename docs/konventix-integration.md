@@ -39,7 +39,8 @@ It maps onto `ServerProvider` like this:
 
 **Status.** The contract is versioned and stable enough to build against; the server is
 implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
-namespace `cs2-dev` (running since 2026-10-05). Pin the git tag `api-v0.2.2` of this repository
+environment (game servers in `cs2-dev`, running since 2026-10-05; Spawnpoint itself moves to its
+own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.2` of this repository
 for the contract (no schema change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
 lists the ingress base URLs, section 3) and develop against a mock (below).
 Breaking changes bump the contract version and get a new tag.
@@ -116,12 +117,12 @@ Authentik setup (done, 2026-10-05):
 
 | Instance | Base URL |
 |---|---|
-| Production (namespace `cs2`, the LAN) | `https://spawnpoint-api.cloud.sxcs.de` |
-| Development (namespace `cs2-dev`) | `https://spawnpoint-api-dev.cloud.sxcs.de` |
+| Production (Spawnpoint in `spawnpoint`, game servers in `cs2`, the LAN) | `https://spawnpoint-api.cloud.sxcs.de` |
+| Development (`spawnpoint-dev`, game servers in `cs2-dev`) | `https://spawnpoint-api-dev.cloud.sxcs.de` |
 | Local mock (Prism) | `http://localhost:4010` |
 
 Only `/v1/...` is routed through the ingress; authentication is unchanged (Authentik bearer token on
-every call). The in-cluster Service (`http://spawnpoint-api.<namespace>.svc.cluster.local`) is not
+every call). The in-cluster Service (`http://spawnpoint-api.<release namespace>.svc.cluster.local`) is not
 for Konventix.
 
 ## 4. The match flow

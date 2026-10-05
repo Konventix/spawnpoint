@@ -47,7 +47,8 @@
       {
         "type": "query",
         "name": "namespace",
-        "label": "Namespace",
+        "label": "Spawnpoint namespace",
+        "description": "Release namespace of Spawnpoint (controller, api, ui, version watcher).",
         "datasource": {
           "type": "prometheus",
           "uid": "${ds}"
@@ -61,6 +62,30 @@
         "current": {
           "text": "__NAMESPACE__",
           "value": "__NAMESPACE__"
+        },
+        "includeAll": false,
+        "multi": false,
+        "sort": 1,
+        "hide": 0
+      },
+      {
+        "type": "query",
+        "name": "game_namespace",
+        "label": "Game namespace",
+        "description": "Namespace of the game server, build and verification pods (gameNamespace of the release).",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${ds}"
+        },
+        "definition": "label_values(kube_pod_container_info{container=\"cs2\"}, namespace)",
+        "query": {
+          "query": "label_values(kube_pod_container_info{container=\"cs2\"}, namespace)",
+          "refId": "game_namespace"
+        },
+        "refresh": 2,
+        "current": {
+          "text": "__GAME_NAMESPACE__",
+          "value": "__GAME_NAMESPACE__"
         },
         "includeAll": false,
         "multi": false,
@@ -101,7 +126,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND level:error | stats by (kubernetes.container_name) count() as errors",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND level:error | stats by (kubernetes.container_name) count() as errors",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -159,7 +184,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) | stats by (level) count() as lines",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) | stats by (level) count() as lines",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -217,7 +242,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND _msg:\"Reconciler error\" | stats by (controller) count() as errors",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND _msg:\"Reconciler error\" | stats by (controller) count() as errors",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -276,7 +301,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND _msg:in(\"Webhook delivery failed, retrying\", \"Gave up on webhook\") | stats by (_msg, type) count() as lines",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND _msg:in(\"Webhook delivery failed, retrying\", \"Gave up on webhook\") | stats by (_msg, type) count() as lines",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -334,7 +359,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND level:error | sort by (_time) desc | limit 200",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND level:error | sort by (_time) desc | limit 200",
           "queryType": "instant",
           "editorMode": "code"
         }
@@ -382,7 +407,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND logger:audit AND _msg:\"Credentials requested\" | stats by (outcome) count() as reads",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND logger:audit AND _msg:\"Credentials requested\" | stats by (outcome) count() as reads",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -441,7 +466,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND logger:audit AND _msg:in(\"Token claimed\", \"Token claim rejected\", \"Token claim failed\") | stats by (result) count() as claims",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND logger:audit AND _msg:in(\"Token claimed\", \"Token claim rejected\", \"Token claim failed\") | stats by (result) count() as claims",
           "queryType": "statsRange",
           "editorMode": "code"
         }
@@ -500,7 +525,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND logger:audit | sort by (_time) desc | limit 200",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND logger:audit | sort by (_time) desc | limit 200",
           "queryType": "instant",
           "editorMode": "code"
         }
@@ -548,7 +573,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier) AND _msg:in(\"Created lease\", \"Renewed lease\", \"Released lease\", \"Promoted build\") | sort by (_time) desc | limit 200",
+          "expr": "(kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier)) AND _msg:in(\"Created lease\", \"Renewed lease\", \"Released lease\", \"Promoted build\") | sort by (_time) desc | limit 200",
           "queryType": "instant",
           "editorMode": "code"
         }
@@ -584,7 +609,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "${logs}"
           },
-          "expr": "kubernetes.pod_namespace:\"$namespace\" AND kubernetes.container_name:build | sort by (_time) desc | limit 300",
+          "expr": "kubernetes.pod_namespace:\"$game_namespace\" AND kubernetes.container_name:build | sort by (_time) desc | limit 300",
           "queryType": "instant",
           "editorMode": "code"
         }

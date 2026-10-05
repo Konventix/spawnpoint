@@ -1,15 +1,22 @@
 {{- /*
-One ServiceAccount per role, all RBAC in the release namespace (spec §19). The rules come from the
-generated files (files/rbac/, copied from config/rbac by make chart-sync), never written here:
+One ServiceAccount per role in the release namespace; the Roles for the managed objects in the game
+namespace (gameNamespace), bound to those ServiceAccounts across namespaces (spec §12, §19). The rules
+come from the generated files (files/rbac/, copied from config/rbac by make chart-sync), never written
+here:
 - controller: the ClusterRole manager-role that controller-gen makes from the controller markers,
-  granted as a Role. Rules on cluster-scoped resources (spawnpoint.clusterScopedResources) cannot
-  be granted by a Role; they go into a ClusterRole, which is only rendered if a marker needs one.
-- api: the Role spawnpoint-api from the markers in internal/api/rbac.go.
+  granted as a Role in the game namespace. Rules on cluster-scoped resources
+  (spawnpoint.clusterScopedResources) cannot be granted by a Role; they go into a ClusterRole, which is
+  only rendered if a marker needs one.
+- api: the Role spawnpoint-api from the markers in internal/api/rbac.go, in the game namespace;
+  TokenReview (cluster-scoped) as a ClusterRole.
+In the release namespace the controller only gets the leader election Role below.
 test/chart checks that the rendered rules equal the generated ones.
 */ -}}
 {{- $ns := .Release.Namespace }}
+{{- $game := include "spawnpoint.gameNamespace" . }}
 {{- range $role := list "controller" "api" }}
 {{- $split := include "spawnpoint.splitRules" (dict "root" $ "file" (printf "files/rbac/%s-role.yaml" $role)) | fromYaml }}
+{{- if $split.release }}{{- fail (printf "files/rbac/%s-role.yaml has release namespace rules; only the ui has them" $role) }}{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -27,7 +34,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: spawnpoint-{{ $role }}
-  namespace: {{ $ns }}
+  namespace: {{ $game }}
   labels:
     {{- include "spawnpoint.componentLabels" (dict "root" $ "component" $role) | nindent 4 }}
 rules:
@@ -37,7 +44,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: spawnpoint-{{ $role }}
-  namespace: {{ $ns }}
+  namespace: {{ $game }}
   labels:
     {{- include "spawnpoint.componentLabels" (dict "root" $ "component" $role) | nindent 4 }}
 roleRef:
@@ -50,8 +57,8 @@ subjects:
     namespace: {{ $ns }}
 {{- if $split.cluster }}
 ---
-# Cluster-scoped rules from the generated RBAC (e.g. TokenReview). Named per namespace, so the
-# releases in cs2 and cs2-dev do not collide.
+# Cluster-scoped rules from the generated RBAC (e.g. TokenReview). Named per release namespace, so
+# the releases in spawnpoint and spawnpoint-dev do not collide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -78,8 +85,8 @@ subjects:
 {{- end }}
 {{- end }}
 ---
-# Leader election of the controller (coordination.k8s.io Leases in the release namespace; events
-# for the election records).
+# Leader election of the controller: its Lease lives in the release namespace (LeaderElectionNamespace
+# = the pod's namespace), events for the election records.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

@@ -44,7 +44,9 @@ spec:
           command: ["/manager"]
           args:
             - --role=controller
-            - --namespace={{ .Release.Namespace }}
+            # The game namespace: CRs and everything the controller manages (spec §5). Its leader
+            # election Lease stays in the release namespace ($POD_NAMESPACE).
+            - --namespace={{ include "spawnpoint.gameNamespace" . }}
             - --leader-elect=true
             - --health-probe-bind-address=:8081
             # Plain HTTP metrics: the authenticated variant needs TokenReview/SubjectAccessReview
@@ -61,13 +63,15 @@ spec:
             - --metallb-address-pool={{ $c.metallbAddressPool }}
             - --lease-retention={{ $c.leaseRetention }}
             {{- with .Values.imagePullSecrets }}
-            # The pods it creates run the same private image (verification pod, game servers).
+            # The pods it creates run the same private image (verification pod, game servers). They
+            # run in the game namespace, so these Secrets must exist there too.
             {{- $names := list }}
             {{- range . }}{{ $names = append $names .name }}{{ end }}
             - --image-pull-secrets={{ join "," $names }}
             {{- end }}
             - --steam-token={{ $c.steamToken }}
             {{- with .Values.api }}
+            # token-claim in the game server pods calls the api in the release namespace.
             - --internal-api-url=http://{{ .service.name }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ .internal.port }}
             {{- end }}
             {{- with $c.build.nodeSelector }}
@@ -96,6 +100,11 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
+            # The release namespace (--release-namespace default): leader election Lease.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # The verifier, rcon-init and sidecar containers the controller creates run this
             # same image (--spawnpoint-image defaults to $SPAWNPOINT_IMAGE).
             - name: SPAWNPOINT_IMAGE
@@ -182,12 +191,13 @@ spec:
 {{- with $c.goldenPVC }}
 {{- if .create }}
 ---
-# The golden PVC with the game files (spec §8). Only the build Job writes it. Kept on uninstall.
+# The golden PVC with the game files (spec §8), in the game namespace next to the build Jobs and
+# snapshots. Only the build Job writes it. Kept on uninstall.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
+  namespace: {{ include "spawnpoint.gameNamespace" $ }}
   labels:
     {{- include "spawnpoint.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
   annotations:

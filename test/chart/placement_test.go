@@ -30,7 +30,7 @@ func TestBuildAndVerifyPlacement(t *testing.T) {
 	controllerArgs := func(t *testing.T, valuesFiles ...string) []string {
 		t.Helper()
 		var controller appsv1.Deployment
-		into(t, mustFind(t, render(t, "cs2", valuesFiles...), "Deployment", "spawnpoint-controller"), &controller)
+		into(t, mustFind(t, render(t, "spawnpoint", valuesFiles...), "Deployment", "spawnpoint-controller"), &controller)
 		return controller.Spec.Template.Spec.Containers[0].Args
 	}
 	t.Run("defaults", func(t *testing.T) {
