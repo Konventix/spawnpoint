@@ -95,6 +95,21 @@ If matches are staggered, the lease create burst is smaller, but a lease waits o
 `allocationDeadlineSeconds` (default 300 s) for a free server, then it is `Failed`
 (`lease.failed`, reason `NoCapacity`). Konventix must retry, or the schedule must leave capacity.
 
+### 1.2a Measured load (2026-10-05, `cs2-dev`, CS2 1.41.8.8, rke2-agent-gs-1)
+
+| Server state | CPU of the `cs2` container (5 min avg / peak) | Memory (working set) | CFS throttling |
+|---|---|---|---|
+| idle, map loaded | 0.07 cores | ~800 MiB | 0 |
+| 9 bots playing de_dust2 | 0.14 / 0.18 cores | ~845 MiB | 0 |
+| Konventix test match (few players) | 0.14 cores | ~980 MiB | 0 |
+
+The 2 CPU / 4 Gi request is generous by a factor of ~10 (CPU) and ~4 (memory) for bots. Real
+players (10 humans, subtick networking) cost more and are **not measured yet**. If a match with
+real players stays below ~0.6 cores and ~1.5 GiB, templates can use `resources: {cpu: "1",
+memory: 2Gi}` — still whole CPUs (static CPU manager later) — and one node then holds ~10 servers
+instead of 5, halving the node count of section 1.2. Measure with real players first (Grafana
+"Spawnpoint / Game servers": CPU against limit and throttling).
+
 ### 1.3 MetalLB, GSLT, templates
 
 - **MetalLB:** pool `gameserver` has **41 IPs** (10.99.142.110-150), **shared** by `cs2` and

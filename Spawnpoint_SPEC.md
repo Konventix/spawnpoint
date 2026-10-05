@@ -713,6 +713,7 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 * kubelet `cpu-manager-policy=static` mit `full-pcpus-only=true`, auf Dual-Socket-Nodes `topology-manager-policy=single-numa-node`.
 * Guaranteed QoS, ganzzahlige CPU-Requests gleich Limits, keine Bruchteil-Limits (CFS-Throttling verursacht Tick-Jitter).
 * Ist-Stand: ein dedizierter Node `rke2-agent-gs-1` (VM auf pve-node-107-13, CPU-Typ `host`, 14 vCPU, 12,5 CPU allokierbar, ca. 23 GiB), Label `sxcs.de/workload=gameserver`, Taint `sxcs.de/workload=gameserver:NoSchedule`. Bei 2 CPU pro Server passen dort etwa 6 Server. Die Prototyp-Pods laufen noch `Burstable` (1 CPU Request, kein CPU-Limit), cpu-manager `static` ist noch nicht aktiv.
+* Gemessen 05.10.2026 (`cs2-dev`, CS2 1.41.8.8): ein Server mit geladener Map braucht im Leerlauf 0,07 CPU, mit 9 spielenden Bots 0,14 CPU (Spitze 0,18) und rund 850 MiB, ohne CFS-Throttling. 2 CPU / 4Gi pro Server sind damit großzügig; ob 1 CPU / 2Gi für Matches mit echten Spielern reicht (doppelte Serverzahl pro Node), ist vor der LAN mit echten Spielern zu messen (`docs/lan-runbook.md` 1.2a).
 * Später, bei mehreren Node-Klassen, zusätzliches Node-Label `spawnpoint.sxcs.de/cpu-class`:
 
   * `fast`: Ryzen 7 3800X (pve-node-107-13)
