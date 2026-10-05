@@ -231,7 +231,7 @@ status:
   phase: Verified        # Pending | Downloading | Snapshotting | Verifying | Verified | Failed
   snapshotName: cs2-12345678
   jobName: cs2-12345678-build   # Build-Job (steamcmd)
-  reportedVersion: ""    # Ausgabe von RCON "version" im Verifikationslauf
+  reportedVersion: "1.40.2.1"  # Versionsnummer aus RCON "version" (Zeile "Exe version") im Verifikationslauf
   startedAt: ""
   finishedAt: ""
   observedGeneration: 1
@@ -240,9 +240,11 @@ status:
 
 Validierung: `game` ist ein Enum (derzeit nur `cs2`), `steamAppId` ist positiv (cs2 = 730), `branch` hat den Default `public` und ist ein einfacher Bezeichner (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, höchstens 63 Zeichen), `buildId` besteht nur aus Ziffern (1 bis 20 Zeichen). Ein Build ist genau ein Steam-Build, deshalb ist die gesamte `spec` unveränderlich (CEL `self == oldSelf`). Für einen anderen Build wird ein neues `GameBuild` angelegt. Der Objektname ist `<game>-<buildid>`.
 
-Kind-Ressourcen: Build-Job `<name>-build` (Namen über 57 Zeichen werden gekürzt und mit einem Hash ergänzt, damit der Job-Name als Label-Wert höchstens 63 Zeichen hat), VolumeSnapshot `<name>`. Beide tragen das Label `spawnpoint.sxcs.de/gamebuild: <name>`.
+Kind-Ressourcen: Build-Job `<name>-build` (Namen über 57 Zeichen werden gekürzt und mit einem Hash ergänzt, damit der Job-Name als Label-Wert höchstens 63 Zeichen hat), VolumeSnapshot `<name>`, während der Verifikation Test-Pod `<name>-verify` und Secret `<name>-verify` (RCON-Passwort; gleiche Kürzungsregel). Alle tragen das Label `spawnpoint.sxcs.de/gamebuild: <name>`, Test-Pod und Secret zusätzlich `app.kubernetes.io/component: gamebuild-verify`. Job, Test-Pod und Secret haben eine OwnerReference auf das GameBuild, der Snapshot nicht (Abschnitt 6.3). Die ConfigMap `spawnpoint-cs2-entry` (Abschnitt 9) gehört keinem GameBuild.
 
-Condition-Reasons (Auswahl): `Downloaded` mit `WaitingForGoldenPVC`, `GoldenPVCMissing`, `JobRunning`, `JobSucceeded`, `JobFailed`, `BuildIDMismatch`; `SnapshotReady` mit `WaitingForBuildPod`, `SnapshotPending`, `SnapshotReadyToUse`, `SnapshotFailed`, `SnapshotTimeout`, `SnapshotConflict`; `Verified` mit `VerificationPending` (bis M4).
+`reportedVersion` ist die Versionsnummer aus der Zeile `Exe version …` der RCON-Antwort auf `version` (Rückfall: erste gepunktete Zahl hinter dem Wort „version“). Die ersten Zeilen der Antwort stehen in der Meldung der Condition `Verified`.
+
+Condition-Reasons (Auswahl): `Downloaded` mit `WaitingForGoldenPVC`, `GoldenPVCMissing`, `JobRunning`, `JobSucceeded`, `JobFailed`, `BuildIDMismatch`; `SnapshotReady` mit `WaitingForBuildPod`, `SnapshotPending`, `SnapshotReadyToUse`, `SnapshotFailed`, `SnapshotTimeout`, `SnapshotConflict`; `Verified` mit `VerificationPending`, `VerificationRunning`, `TestPodConflict` (jeweils `Unknown`), `VerificationSucceeded` (`True`), `VerificationFailed`, `ServerExited`, `VerificationTimeout`, `SnapshotMissing` (jeweils `False`).
 
 ### 5.4 SteamServerAccount
 
@@ -310,12 +312,22 @@ Invarianten:
 1. Neues `GameBuild`: Phase `Pending`. Der Build-Job startet erst, wenn das Basis-PVC frei ist (RWO, immer nur ein Build-Job gleichzeitig): kein anderes `GameBuild` in `Downloading` oder `Snapshotting`, kein unbeendeter Build-Job eines anderen Builds und kein älteres `GameBuild` in `Pending` (Reihenfolge: `creationTimestamp`, dann Name). Bis dahin `RequeueAfter`, Condition `Downloaded=False` mit Reason `WaitingForGoldenPVC` und dem blockierenden Build in der Meldung. Fehlt das Basis-PVC: Reason `GoldenPVCMissing`.
 2. Phase `Downloading`: Job `<name>-build` mit OwnerReference auf das GameBuild, `backoffLimit: 2`, `activeDeadlineSeconds` aus `--build-job-deadline`, Pod mit uid/gid/fsGroup 1000, ohne ServiceAccount-Token, nodeSelector und Tolerations aus der Konfiguration. Der Container führt `steamcmd +login anonymous +app_update <steamAppId> -beta <branch> validate` auf dem Basis-PVC aus und vergleicht danach `buildid` in `steamapps/appmanifest_<steamAppId>.acf` mit `spec.buildId`. Weicht sie ab (Steam ist inzwischen weiter), endet er mit Exit-Code 3 und einer Termination-Message; eine `podFailurePolicy` lässt den Job dann ohne Wiederholung scheitern. Das GameBuild geht auf `Failed` mit Reason `BuildIDMismatch`, andere Job-Fehler mit `JobFailed`.
 3. Job erfolgreich: `Downloaded=True`, Phase `Snapshotting`. Der Controller löscht die beendeten Pods des Jobs und wartet, bis sie verschwunden sind. Erst dann ist das Volume sicher ausgehängt (der Kubelet gibt das Pod-Objekt erst nach dem Unmount frei). Der Job selbst bleibt als Nachweis stehen. Dann `VolumeSnapshot` `<name>` des Basis-PVC mit der konfigurierten Klasse anlegen, auf `readyToUse` warten (`SnapshotReady=True`, `status.snapshotName`), Phase `Verifying`. `status.error` am Snapshot oder Überschreitung von `--snapshot-timeout`: `Failed`.
-4. Phase `Verifying` (M4): Test-GameServer aus dem Snapshot starten (eigener Mini-Fleet oder einzelner GameServer, nicht im produktiven Fleet). Bestanden, wenn der GameServer `Ready` meldet und RCON `version` antwortet.
-5. Test-GameServer löschen, Phase `Verified` oder `Failed`, Event `build.verified` bzw. `build.failed`.
+4. Phase `Verifying`: Der Controller startet einen Test-Pod `<name>-verify` aus `status.snapshotName`, außerhalb jedes Fleets. Ablauf und Aufbau:
+   * Vorher: ConfigMap `spawnpoint-cs2-entry` mit dem gepatchten `entry.sh` sicherstellen (anlegen oder Inhalt aktualisieren, Abschnitt 9) und Secret `<name>-verify` mit einem zufälligen RCON-Passwort anlegen (32 Hex-Zeichen, `immutable`, OwnerReference auf das GameBuild). Das Passwort erscheint nie in Logs, Events oder Status (Regel 10). Existiert das Secret schon, wird es wiederverwendet; das Passwort gilt also pro Verifikationslauf.
+   * **Einfacher Pod, kein Agones-GameServer:** `Ready` eines GameServers setzt das Agones-SDK voraus (Sidecar erst in M9), und der Test braucht weder Allokation noch Service. Prüfkriterium ist deshalb nur die RCON-Antwort, nicht `Ready`.
+   * Pod: OwnerReference auf das GameBuild, `restartPolicy: Never`, ohne ServiceAccount-Token, uid/gid/fsGroup 1000, nodeSelector und Tolerations wie der Build-Job (`--build-node-selector`, `--build-tolerations`), Guaranteed QoS. Volume `game`: generic ephemeral volume, StorageClass `--verify-storage-class` (Default `ceph-rbd`), `dataSource` auf den VolumeSnapshot, Größe aus `status.restoreSize` des Snapshots (Rückfall: Request des Basis-PVC), gemountet auf `/home/steam/cs2-dedicated`. Der Klon verschwindet mit dem Pod.
+   * Container `cs2`: `--cs2-image` (Default: das gepinnte `joedwards32/cs2`-Image des Build-Jobs), `entry.sh` aus der ConfigMap per `subPath` auf `/home/steam/entry.sh`, Env `CS2_SKIP_UPDATE=1`, `CS2_SERVER_HIBERNATE=0`, `CS2_LAN=1` (LAN-Modus, kein GSLT nötig), `CS2_PORT=27015`, `CS2_RCONPW` aus dem Secret. Requests gleich Limits aus `--verify-cpu`/`--verify-memory` (Default 2 CPU / 4Gi). Keine Ports nach außen, kein Service.
+   * Container `verifier`: Spawnpoint-Image (`--spawnpoint-image`) in der Rolle `--role=build-verifier`, Passwort per Env `SPAWNPOINT_RCON_PASSWORD` aus dem Secret (nie als Argument). Er verbindet sich per Source-RCON (TCP, CS2 mit `-usercon`) mit `127.0.0.1:27015`, wiederholt Verbindung und Login alle 2 s bis zu seiner Frist (90 % von `--verify-timeout`), führt `version` aus, schreibt ein kompaktes JSON-Ergebnis (`version`, erste Zeilen `raw`, `error`) als Termination-Message und endet mit 0 (Version erkannt) oder 1. Drei abgelehnte Logins oder eine Antwort ohne erkennbare Versionsnummer beenden ihn sofort mit Fehler. Der Controller braucht damit keinen Netzwerkzugang zu Pods, und der Ablauf ist auf kind derselbe.
+   * Der Controller liest den Pod per `APIReader` (kein Pod-Cache, wie in M3) und schaut alle 10 s per `RequeueAfter` nach. Entscheidend ist der Zustand des Containers `verifier`: beendet mit 0 und gültigem Ergebnis → bestanden; sonst `VerificationFailed` mit dem Fehler des Verifiers. Endet `cs2` vorher: `ServerExited` (nur Exit-Code und Reason, nie Logs oder Termination-Message des Spielservers). Pod `Failed` (z. B. Eviction): `VerificationFailed`. Verschwindet der Pod vorher (gelöscht, Node-Drain), startet ein neuer.
+   * Zeitbudget: `--verify-timeout` (Default 15m) ab Eintritt in `Verifying`, gemessen an `lastTransitionTime` der Condition `Verified` (bleibt `Unknown`, bis entschieden ist). Danach `Failed` mit `VerificationTimeout` und einer Zusammenfassung des Pod-Zustands (Phase, Unschedulable-Grund, wartende Container).
+   * Ein fremder Pod oder ein fremdes Secret mit demselben Namen wird nie übernommen: Reason `TestPodConflict`, bis er weg ist (das Zeitbudget läuft weiter). Fehlt der Snapshot: `SnapshotMissing`.
+5. Entscheidung: zuerst den Status setzen (Phase `Verified` mit `reportedVersion`, Condition `Verified=True`, oder `Failed` mit `Verified=False`; jeweils `finishedAt`), Kubernetes-Event `BuildVerified` bzw. `BuildFailed`, dann Test-Pod und Secret löschen. Jeder spätere Reconcile eines beendeten Builds wiederholt das Löschen, falls es scheiterte. Die Webhooks `build.verified`/`build.failed` (Abschnitt 7) folgen mit der API (M7).
 
-`startedAt` wird beim Anlegen des Jobs gesetzt, `finishedAt` bei `Verified` oder `Failed`. Kubernetes-Events (nicht die Webhooks aus Abschnitt 7): `BuildJobCreated`, `Downloaded`, `SnapshotCreated`, `SnapshotReady`, `BuildFailed`.
+Builds ohne Basis-PVC-Bedarf blockieren sich nicht: Während ein Build verifiziert, darf der nächste schon herunterladen. Mehrere Verifikationen können gleichzeitig laufen (je ein Test-Pod).
 
-Snapshot-Besitz: Der VolumeSnapshot bekommt **keine** OwnerReference auf das GameBuild, nur das Label. Das Löschen eines GameBuilds löscht damit nicht den Snapshot, von dem noch Klone laufender Server stammen können (Verhalten von ceph-csi offen, Abschnitt 19). Snapshots löscht später die Retention, bis dahin der Betreiber. Ein neu angelegtes GameBuild gleichen Namens übernimmt einen vorhandenen Snapshot mit passendem Label und Quell-PVC; ein fremder Snapshot gleichen Namens führt zu `Failed` (Reason `SnapshotConflict`). Der Controller setzt keinen Finalizer: den Job räumt die Garbage-Collection über die OwnerReference ab.
+`startedAt` wird beim Anlegen des Jobs gesetzt, `finishedAt` bei `Verified` oder `Failed`. Kubernetes-Events (nicht die Webhooks aus Abschnitt 7): `BuildJobCreated`, `Downloaded`, `SnapshotCreated`, `SnapshotReady`, `VerificationStarted`, `BuildVerified`, `BuildFailed`.
+
+Snapshot-Besitz: Der VolumeSnapshot bekommt **keine** OwnerReference auf das GameBuild, nur das Label. Das Löschen eines GameBuilds löscht damit nicht den Snapshot, von dem noch Klone laufender Server stammen können (Verhalten von ceph-csi offen, Abschnitt 19). Snapshots löscht später die Retention, bis dahin der Betreiber. Ein neu angelegtes GameBuild gleichen Namens übernimmt einen vorhandenen Snapshot mit passendem Label und Quell-PVC; ein fremder Snapshot gleichen Namens führt zu `Failed` (Reason `SnapshotConflict`). Der Controller setzt keinen Finalizer: Job, Test-Pod (samt Klon) und RCON-Secret räumt die Garbage-Collection über die OwnerReference ab.
 
 Konfiguration (Flags der Rolle `controller`, Defaults für das RKE2-Cluster):
 
@@ -330,6 +342,16 @@ Konfiguration (Flags der Rolle `controller`, Defaults für das RKE2-Cluster):
 |`--build-tolerations`|`sxcs.de/workload=gameserver:NoSchedule`|`key[=value]:Effect,…` für den Build-Pod|
 |`--build-job-deadline`|`3h`|`activeDeadlineSeconds` des Jobs|
 |`--snapshot-timeout`|`30m`|Höchstdauer bis `readyToUse`|
+|`--cs2-image`|wie `--steamcmd-image`|Spielserver-Image des Test-Pods (gepinnt, passend zum eingebetteten `entry.sh`)|
+|`--spawnpoint-image`|`$SPAWNPOINT_IMAGE`|Spawnpoint-Image für den Verifier-Container (gepinnt). Das Manager-Deployment setzt die Variable per Kustomize-`replacements` auf sein eigenes Image. Ohne Wert startet der Controller nicht.|
+|`--verify-storage-class`|`ceph-rbd`|StorageClass des Klons im Test-Pod|
+|`--verify-timeout`|`15m`|Höchstdauer der Verifikation ab Eintritt in `Verifying`|
+|`--verify-cpu`, `--verify-memory`|`2`, `4Gi`|Requests = Limits des Containers `cs2` im Test-Pod|
+|`--verify-fake-server`|aus|Ersetzt `cs2` durch das Spawnpoint-Image in der Rolle `fake-cs2` (nur Tests und kind)|
+
+Alle Images werden beim Start geprüft: gesetzt und nicht `:latest`.
+
+Weitere Rollen des Spawnpoint-Binaries für den Test-Pod: `--role=build-verifier` (`--rcon-address`, Default `127.0.0.1:27015`; `--rcon-timeout`; `--termination-log`, Default `/dev/termination-log`; Passwort aus `SPAWNPOINT_RCON_PASSWORD`) und `--role=fake-cs2` (`--rcon-listen`, `--install-dir`, `--app-id`): ein minimaler RCON-Server, der die Build-ID aus `steamapps/appmanifest_<appId>.acf` im Klon liest und auf `version` mit `Exe version 1.0.0.<buildid>` antwortet. Damit prüft `make kind-build-smoke` den ganzen Weg `Pending` → `Verified` auf kind, inklusive Klon des richtigen Snapshots.
 
 ### 6.4 Versionswächter
 
@@ -471,7 +493,8 @@ Pod-Template (vom Template-Reconciler erzeugt):
 * Volume `cs2-data` (ephemeral, Klon des aktiven Snapshots) auf `/home/steam/cs2-dedicated`.
 * Env u. a.: `CS2\_SERVER\_HIBERNATE=0`, `CS2\_RCONPW`. `SRCDS\_TOKEN` steht nicht im Template, sondern kommt aus dem initContainer.
 * initContainer `token-claim`: ruft `POST /internal/v1/tokens/claim` auf und schreibt das GSLT in ein gemeinsames `emptyDir`. `pre.sh` exportiert es als `SRCDS\_TOKEN`. Schlägt der Claim fehl, bleibt der Pod im Init-Zustand und versucht es erneut. Kein Server startet ohne Token.
-* Das automatische Steam-Update beim Containerstart entfällt: Der Prototyp mountet einen angepassten `entry.sh` (ConfigMap) mit dem Schalter `CS2\_SKIP\_UPDATE=1`, der den steamcmd-Aufruf überspringt.
+* Das automatische Steam-Update beim Containerstart entfällt: Ein angepasster `entry.sh` mit dem Schalter `CS2\_SKIP\_UPDATE=1` überspringt den steamcmd-Aufruf. **Spawnpoint besitzt diesen Patch:** Das Skript liegt im Repo (`internal/controller/assets/cs2-entry.sh`, per `go:embed` im Binary), der Controller hält es in der ConfigMap `spawnpoint-cs2-entry` im Namespace `cs2` aktuell (anlegen oder überschreiben, sobald der Inhalt abweicht). Die ConfigMap hat keine OwnerReference, weil Test-Pods und (ab M5) die Fleets aller Templates sie mounten (`subPath` auf `/home/steam/entry.sh`, Modus 0555); laufende Pods behalten ihre Fassung. Das Skript muss zum gepinnten `joedwards32/cs2`-Image passen und wird mit dessen Digest zusammen aktualisiert.
+* RCON: Source-RCON-Protokoll über TCP 27015 (CS2 mit `-usercon`). Spawnpoint bringt einen eigenen kleinen Client mit (`internal/rcon`, ohne Fremdbibliothek): Login, Befehl, Antworten über mehrere Pakete (Ende per kurzer Ruhepause, optional per gespiegeltem Leerpaket), Paketgröße begrenzt. Der Verifikationslauf (Abschnitt 6.3) und später der Sidecar (M9) nutzen ihn.
 * Alle Images mit festem Tag oder Digest, nie `:latest` (der Prototyp nutzt noch `joedwards32/cs2:latest` und `curlimages/curl:latest`).
 * Ready-Signal: Der Prototyp-Shim meldet `Ready`, sobald TCP 27015 Verbindungen annimmt. Der Sidecar (M9) prüft stattdessen per RCON-Login und `status`, dass die Map geladen ist.
 
@@ -542,7 +565,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer. **Erledigt im Prototyp** (`../prototype/`), ca. 25 s bis `Ready`|
 |M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt|
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
-|M4|Verifikation per Test-GameServer|`Verified`/`Failed` zuverlässig|
+|M4|Verifikation per Test-Pod (RCON `version`)|`Verified`/`Failed` zuverlässig|
 |M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build|
 |M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar|
 |M7|API-Fassade, Auth, Webhooks, SSE|Lease über REST anfordern|
@@ -550,7 +573,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |M9|Sidecar (SDK, RCON-Check, Credentials)|Server meldet `Ready` erst, wenn er spielbar ist|
 |M10|`SpawnpointDriver` in Konventix|Ende-zu-Ende: Match → Lease → TMT2|
 
-Bis M8 laufen Test-Server mit einem manuell erzeugten GSLT, oder ohne Token, falls der LAN-Betrieb das zulässt.
+Bis M8 laufen Test-Server mit einem manuell erzeugten GSLT, oder ohne Token, falls der LAN-Betrieb das zulässt. Der Verifikations-Pod (M4) startet immer ohne Token im LAN-Modus (`CS2_LAN=1`).
 
 Später: Reservierungen, Snapshot-Retention, Freigabe-Button in Konventix, Placement.
 

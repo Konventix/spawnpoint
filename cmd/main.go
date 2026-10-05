@@ -21,6 +21,8 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -28,6 +30,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -42,6 +45,7 @@ import (
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
 )
@@ -91,7 +95,9 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	var role, namespace string
 	flag.StringVar(&role, "role", roleController,
-		"What this process runs: "+roleController+" (the manager) or "+roleVersionWatcher+" (one version check, spec §6.4).")
+		"What this process runs: "+roleController+" (the manager), "+roleVersionWatcher+" (one version check, spec §6.4), "+
+			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3) or "+
+			controller.RoleFakeCS2+" (fake game server for kind and tests).")
 	flag.StringVar(&namespace, "namespace", controller.DefaultNamespace,
 		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
 			"The manager caches only this namespace.")
@@ -112,6 +118,34 @@ func main() {
 		"activeDeadlineSeconds of the build Job.")
 	flag.DurationVar(&buildCfg.SnapshotTimeout, "snapshot-timeout", controller.DefaultSnapshotTimeout,
 		"How long a build snapshot may take to become ready before the build fails.")
+	var verifyCPU, verifyMemory string
+	flag.StringVar(&buildCfg.CS2Image, "cs2-image", controller.DefaultCS2Image,
+		"Game server image of the build test pod, pinned by digest or tag. Must match the embedded entry.sh.")
+	flag.StringVar(&buildCfg.SpawnpointImage, "spawnpoint-image", os.Getenv(controller.SpawnpointImageEnv),
+		"Spawnpoint image for the verifier container of the build test pod, pinned by digest or tag. "+
+			"Defaults to $"+controller.SpawnpointImageEnv+", which the manager Deployment sets to its own image.")
+	flag.StringVar(&buildCfg.VerifyStorageClass, "verify-storage-class", controller.DefaultVerifyStorageClass,
+		"StorageClass of the test pod's clone of the build snapshot.")
+	flag.DurationVar(&buildCfg.VerifyTimeout, "verify-timeout", controller.DefaultVerifyTimeout,
+		"How long the verification may take from entering Verifying before the build fails.")
+	flag.StringVar(&verifyCPU, "verify-cpu", controller.DefaultVerifyCPU,
+		"CPU request and limit of the test pod's game server container.")
+	flag.StringVar(&verifyMemory, "verify-memory", controller.DefaultVerifyMemory,
+		"Memory request and limit of the test pod's game server container.")
+	flag.BoolVar(&buildCfg.VerifyFakeServer, "verify-fake-server", false,
+		"Run the Spawnpoint image as a fake game server (role "+controller.RoleFakeCS2+") in the test pod "+
+			"instead of CS2. Tests and kind only.")
+	var verifierOpts verifier.Options
+	var fakeOpts verifier.FakeServerOptions
+	var terminationLog string
+	flag.StringVar(&verifierOpts.Address, "rcon-address", "127.0.0.1:27015", "Build verifier: RCON address of the server.")
+	flag.DurationVar(&verifierOpts.Timeout, "rcon-timeout", 10*time.Minute,
+		"Build verifier: how long to wait for the server to answer RCON version.")
+	flag.StringVar(&terminationLog, "termination-log", "/dev/termination-log",
+		"Build verifier: file for the result (the container's termination message).")
+	flag.StringVar(&fakeOpts.Listen, "rcon-listen", ":27015", "Fake game server: RCON listen address.")
+	flag.StringVar(&fakeOpts.InstallDir, "install-dir", "/home/steam/cs2-dedicated",
+		"Fake game server: mount point of the game volume.")
 	var watchOpts versionwatch.Options
 	var appID int
 	var game string
@@ -130,6 +164,13 @@ func main() {
 
 	switch role {
 	case roleController:
+	case controller.RoleBuildVerifier:
+		verifierOpts.Password = os.Getenv(verifier.PasswordEnv)
+		os.Exit(runBuildVerifier(verifierOpts, terminationLog))
+	case controller.RoleFakeCS2:
+		fakeOpts.Password = os.Getenv(verifier.PasswordEnv)
+		fakeOpts.AppID = appID
+		os.Exit(runFakeCS2(fakeOpts))
 	case roleVersionWatcher:
 		watchOpts.Namespace = namespace
 		watchOpts.Game = spawnpointv1alpha1.Game(game)
@@ -147,6 +188,14 @@ func main() {
 	}
 	if buildCfg.Tolerations, err = controller.ParseTolerations(buildTolerations); err != nil {
 		setupLog.Error(err, "Invalid --build-tolerations")
+		os.Exit(2)
+	}
+	if buildCfg.VerifyCPU, err = resource.ParseQuantity(verifyCPU); err != nil {
+		setupLog.Error(err, "Invalid --verify-cpu")
+		os.Exit(2)
+	}
+	if buildCfg.VerifyMemory, err = resource.ParseQuantity(verifyMemory); err != nil {
+		setupLog.Error(err, "Invalid --verify-memory")
 		os.Exit(2)
 	}
 	if err := buildCfg.Validate(); err != nil {
@@ -293,6 +342,36 @@ func runVersionWatcher(o versionwatch.Options) int {
 	defer cancel()
 	if err := versionwatch.Run(ctx, c, o); err != nil {
 		log.Error(err, "Version check failed")
+		return 1
+	}
+	return 0
+}
+
+// runBuildVerifier runs the RCON check of the build test pod (spec §6.3) and returns the process
+// exit code. The result goes to the termination message, where the build controller reads it.
+func runBuildVerifier(o verifier.Options, terminationLog string) int {
+	log := ctrl.Log.WithName("build-verifier")
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	res := verifier.Run(ctrl.LoggerInto(ctx, log), o)
+	if err := verifier.WriteResult(terminationLog, res); err != nil {
+		log.Error(err, "Failed to write the result")
+		return 1
+	}
+	if res.Error != "" {
+		log.Info("Verification failed", "error", res.Error)
+		return 1
+	}
+	return 0
+}
+
+// runFakeCS2 runs the fake game server until it is stopped.
+func runFakeCS2(o verifier.FakeServerOptions) int {
+	log := ctrl.Log.WithName("fake-cs2")
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	if err := verifier.RunFakeServer(ctrl.LoggerInto(ctx, log), o); err != nil {
+		log.Error(err, "Fake game server failed")
 		return 1
 	}
 	return 0

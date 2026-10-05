@@ -1,0 +1,94 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package verifier
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+
+	"github.com/go-logr/logr"
+
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
+)
+
+// FakeServerOptions configure the fake CS2 server (role fake-cs2, kind and tests only).
+type FakeServerOptions struct {
+	// Listen is the TCP address for RCON, e.g. ":27015".
+	Listen string
+	// Password is the RCON password.
+	Password string
+	// InstallDir is where the game volume is mounted. The fake reads the installed buildid from
+	// the app manifest there, which proves the test pod got a clone of the right snapshot.
+	InstallDir string
+	// AppID is the Steam app ID of the app manifest.
+	AppID int
+}
+
+var buildIDRE = regexp.MustCompile(`"buildid"\s+"([0-9]+)"`)
+
+// FakeVersionOutput is what the fake server answers to "version": the layout of CS2's output,
+// with the installed buildid as last part of the version number.
+func FakeVersionOutput(buildID string) string {
+	return fmt.Sprintf("Protocol version 14000 [1000/1000]\nExe version 1.0.0.%s (csgo)\nExe build: 00:00:00 Jan  1 2026 (1) (730)\n", buildID)
+}
+
+// RunFakeServer serves RCON like a started CS2 server until ctx is done. It fails at once if the
+// game volume holds no app manifest, like a real server without game files would.
+// It logs to the logger in ctx.
+func RunFakeServer(ctx context.Context, o FakeServerOptions) error {
+	log := logr.FromContextOrDiscard(ctx)
+	if o.Password == "" {
+		return errors.New("no RCON password given")
+	}
+	manifest := filepath.Join(o.InstallDir, "steamapps", "appmanifest_"+strconv.Itoa(o.AppID)+".acf")
+	b, err := os.ReadFile(manifest)
+	if err != nil {
+		return fmt.Errorf("no game files: %w", err)
+	}
+	m := buildIDRE.FindSubmatch(b)
+	if m == nil {
+		return fmt.Errorf("no buildid in %s", manifest)
+	}
+	buildID := string(m[1])
+	out := FakeVersionOutput(buildID)
+
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", o.Listen)
+	if err != nil {
+		return err
+	}
+	s := &rcon.Server{Password: o.Password, Handler: func(cmd string) string {
+		if cmd == "version" {
+			return out
+		}
+		return "Unknown command '" + cmd + "'\n"
+	}}
+	go func() {
+		<-ctx.Done()
+		_ = s.Close()
+	}()
+	log.Info("Fake CS2 server listening", "address", l.Addr().String(), "buildid", buildID)
+	if err := s.Serve(l); !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
+}

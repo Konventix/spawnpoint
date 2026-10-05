@@ -62,23 +62,34 @@ const (
 // Longer names are shortened with a hash so the name stays a valid label value (the Job controller
 // puts it into the batch.kubernetes.io/job-name label of the pods).
 func buildJobName(gameBuildName string) string {
-	name := gameBuildName + jobNameSuffix
+	return childName(gameBuildName, jobNameSuffix)
+}
+
+// childName returns "<gameBuildName><suffix>", shortened with a hash of gameBuildName if it would
+// be longer than a label value.
+func childName(gameBuildName, suffix string) string {
+	name := gameBuildName + suffix
 	if len(name) <= maxLabelValue {
 		return name
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(gameBuildName))
 	hash := fmt.Sprintf("%08x", h.Sum32())
-	prefix := strings.TrimRight(gameBuildName[:maxLabelValue-len(jobNameSuffix)-len(hash)-1], "-.")
-	return prefix + "-" + hash + jobNameSuffix
+	prefix := strings.TrimRight(gameBuildName[:maxLabelValue-len(suffix)-len(hash)-1], "-.")
+	return prefix + "-" + hash + suffix
 }
 
 // buildLabels returns the labels for the build Job, its pods and the VolumeSnapshot.
 func buildLabels(gb *spawnpointv1alpha1.GameBuild) map[string]string {
+	return gameBuildLabels(gb, ComponentBuild)
+}
+
+// gameBuildLabels returns the labels of a child object of a GameBuild.
+func gameBuildLabels(gb *spawnpointv1alpha1.GameBuild, component string) map[string]string {
 	labels := map[string]string{
 		labelName:      appName,
 		labelManagedBy: appName,
-		LabelComponent: ComponentBuild,
+		LabelComponent: component,
 	}
 	if len(validation.IsValidLabelValue(gb.Name)) == 0 {
 		labels[LabelGameBuild] = gb.Name
@@ -189,7 +200,7 @@ func newBuildJob(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig) *batchv1.Job
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: new(false),
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+							Capabilities:             dropAllCapabilities(),
 						},
 						VolumeMounts: []corev1.VolumeMount{{Name: "game", MountPath: installDir}},
 					}},
@@ -203,6 +214,11 @@ func newBuildJob(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig) *batchv1.Job
 			},
 		},
 	}
+}
+
+// dropAllCapabilities drops every Linux capability of a container.
+func dropAllCapabilities() *corev1.Capabilities {
+	return &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
 }
 
 // newBuildSnapshot returns the VolumeSnapshot of the golden PVC for a GameBuild. It deliberately

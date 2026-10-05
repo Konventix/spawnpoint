@@ -26,6 +26,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -100,14 +101,28 @@ func TestParseNodeSelector(t *testing.T) {
 
 func TestBuildConfigValidate(t *testing.T) {
 	ok := BuildConfig{GoldenPVC: "g", VolumeSnapshotClass: "c", SteamCMDImage: DefaultSteamCMDImage,
-		JobDeadline: time.Hour, SnapshotTimeout: time.Minute}
+		JobDeadline: time.Hour, SnapshotTimeout: time.Minute,
+		CS2Image: DefaultCS2Image, SpawnpointImage: "registry.sxcs.de/spawnpoint/spawnpoint:sha-1234abcd",
+		VerifyStorageClass: DefaultVerifyStorageClass, VerifyTimeout: time.Minute,
+		VerifyCPU: resource.MustParse(DefaultVerifyCPU), VerifyMemory: resource.MustParse(DefaultVerifyMemory)}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	bad := ok
-	bad.SteamCMDImage = "joedwards32/cs2:latest"
-	if err := bad.Validate(); err == nil {
-		t.Fatal("want error for :latest")
+	for name, mutate := range map[string]func(*BuildConfig){
+		"steamcmd :latest":   func(c *BuildConfig) { c.SteamCMDImage = "joedwards32/cs2:latest" },
+		"cs2 :latest":        func(c *BuildConfig) { c.CS2Image = "joedwards32/cs2:latest" },
+		"no spawnpoint":      func(c *BuildConfig) { c.SpawnpointImage = "" },
+		"spawnpoint :latest": func(c *BuildConfig) { c.SpawnpointImage = "spawnpoint:latest" },
+		"no storage class":   func(c *BuildConfig) { c.VerifyStorageClass = "" },
+		"no verify timeout":  func(c *BuildConfig) { c.VerifyTimeout = 0 },
+		"no cpu":             func(c *BuildConfig) { c.VerifyCPU = resource.Quantity{} },
+		"no memory":          func(c *BuildConfig) { c.VerifyMemory = resource.Quantity{} },
+	} {
+		bad := ok
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: want error", name)
+		}
 	}
 	if err := (BuildConfig{}).Validate(); err == nil {
 		t.Fatal("want error for empty config")

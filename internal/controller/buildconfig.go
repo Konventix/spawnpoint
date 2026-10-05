@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -36,6 +37,17 @@ const (
 	DefaultBuildTolerations = "sxcs.de/workload=gameserver:NoSchedule"
 	DefaultBuildJobDeadline = 3 * time.Hour
 	DefaultSnapshotTimeout  = 30 * time.Minute
+	// DefaultCS2Image is the game server image of the test pod, the same pinned image the build
+	// Job uses. The embedded entry.sh must match it.
+	DefaultCS2Image = DefaultSteamCMDImage
+	// DefaultVerifyStorageClass is the StorageClass of the test pod's clone of the snapshot.
+	DefaultVerifyStorageClass = "ceph-rbd"
+	DefaultVerifyTimeout      = 15 * time.Minute
+	DefaultVerifyCPU          = "2"
+	DefaultVerifyMemory       = "4Gi"
+	// SpawnpointImageEnv is the environment variable --spawnpoint-image defaults to. The manager
+	// Deployment sets it to its own image (config/manager).
+	SpawnpointImageEnv = "SPAWNPOINT_IMAGE"
 )
 
 // BuildConfig configures the build controller. It is filled from flags in cmd/main.go.
@@ -63,6 +75,22 @@ type BuildConfig struct {
 	PollInterval time.Duration
 	// WaitInterval is how often a build waiting for the golden PVC checks again. Zero means 30s.
 	WaitInterval time.Duration
+
+	// CS2Image is the game server image of the verification test pod.
+	CS2Image string
+	// SpawnpointImage is the image of the verifier container (the Spawnpoint image itself).
+	SpawnpointImage string
+	// VerifyStorageClass is the StorageClass of the test pod's clone of the build snapshot.
+	VerifyStorageClass string
+	// VerifyTimeout is how long a verification may take from entering Verifying until the
+	// verifier reports, before the build fails.
+	VerifyTimeout time.Duration
+	// VerifyCPU and VerifyMemory are requests and limits of the cs2 container (Guaranteed QoS).
+	VerifyCPU    resource.Quantity
+	VerifyMemory resource.Quantity
+	// VerifyFakeServer replaces the cs2 container by the Spawnpoint image in the fake-cs2 role, a
+	// tiny RCON server that answers "version". Only for tests and kind.
+	VerifyFakeServer bool
 }
 
 func (c BuildConfig) pollInterval() time.Duration {
@@ -88,19 +116,39 @@ func (c BuildConfig) Validate() error {
 	if c.VolumeSnapshotClass == "" {
 		errs = append(errs, "volume snapshot class must be set")
 	}
-	if c.SteamCMDImage == "" {
-		errs = append(errs, "steamcmd image must be set")
-	} else if strings.HasSuffix(c.SteamCMDImage, ":latest") {
-		errs = append(errs, "steamcmd image must be pinned by tag or digest, not :latest")
-	}
+	errs = append(errs, checkImage("steamcmd", c.SteamCMDImage)...)
 	if c.JobDeadline <= 0 {
 		errs = append(errs, "build job deadline must be positive")
 	}
 	if c.SnapshotTimeout <= 0 {
 		errs = append(errs, "snapshot timeout must be positive")
 	}
+	errs = append(errs, checkImage("cs2", c.CS2Image)...)
+	errs = append(errs, checkImage("spawnpoint", c.SpawnpointImage)...)
+	if c.VerifyStorageClass == "" {
+		errs = append(errs, "verify storage class must be set")
+	}
+	if c.VerifyTimeout <= 0 {
+		errs = append(errs, "verify timeout must be positive")
+	}
+	if c.VerifyCPU.Sign() <= 0 {
+		errs = append(errs, "verify cpu must be positive")
+	}
+	if c.VerifyMemory.Sign() <= 0 {
+		errs = append(errs, "verify memory must be positive")
+	}
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid build config: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func checkImage(what, image string) []string {
+	switch {
+	case image == "":
+		return []string{what + " image must be set"}
+	case strings.HasSuffix(image, ":latest"):
+		return []string{what + " image must be pinned by tag or digest, not :latest"}
 	}
 	return nil
 }

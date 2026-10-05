@@ -81,12 +81,14 @@ const jobNameLabel = batchv1.JobNameLabel
 const maxTerminationMessage = 512
 
 // GameBuildReconciler reconciles a GameBuild: build Job on the golden PVC, then a VolumeSnapshot
-// of it (spec §6.3). Verification (phase Verifying) follows in M4.
+// of it, then a test pod on a clone of the snapshot that must answer RCON "version" (spec §6.3).
 type GameBuildReconciler struct {
 	client.Client
-	// APIReader reads pods and PVCs directly from the API server. Pods are listed rarely and only
-	// by label, so caching every pod of the namespace is not worth it, and reading them live
-	// guarantees the snapshot is never taken while a stale cache still hides a build pod.
+	// APIReader reads pods, PVCs, Secrets and ConfigMaps directly from the API server. Pods are
+	// read rarely and only by name or label, so caching every pod of the namespace is not worth
+	// it, and reading them live guarantees the snapshot is never taken while a stale cache still
+	// hides a build pod. Secrets are never cached, so the controller holds no credentials of other
+	// workloads in memory. The test pod is polled (RequeueAfter), not watched.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Recorder  events.EventRecorder
@@ -97,12 +99,15 @@ type GameBuildReconciler struct {
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,resources=gamebuilds/status,verbs=patch
 // +kubebuilder:rbac:groups=spawnpoint.sxcs.de,resources=gamebuilds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;create;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile moves a GameBuild through Pending, Downloading and Snapshotting to Verifying. All
+// Reconcile moves a GameBuild through Pending, Downloading, Snapshotting and Verifying to Verified
+// or Failed. All
 // decisions are taken from the GameBuild's conditions and the child objects, so running it twice
 // changes nothing.
 func (r *GameBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -110,8 +115,8 @@ func (r *GameBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, gb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	// No finalizer: the Job goes with the GameBuild through its owner reference, the snapshot
-	// stays on purpose (spec §6.3).
+	// No finalizer: the Job, the test pod and its Secret go with the GameBuild through their owner
+	// references, the snapshot stays on purpose (spec §6.3).
 	if !gb.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
@@ -123,12 +128,10 @@ func (r *GameBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	switch {
 	case gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseVerified,
 		gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseFailed:
-		return ctrl.Result{}, nil
+		// Finished. Retries the removal of the test pod if it failed after the decision.
+		return ctrl.Result{}, r.cleanupVerification(ctx, gb)
 	case gb.Status.Phase == spawnpointv1alpha1.GameBuildPhaseVerifying:
-		// TODO(M4): start a test GameServer from status.snapshotName outside the production fleet,
-		// pass when it reports Ready and RCON "version" answers, record reportedVersion, delete it
-		// and set Verified or Failed with finishedAt (spec §6.3 steps 4 and 5).
-		return ctrl.Result{}, nil
+		res, err = r.reconcileVerify(ctx, gb)
 	case !meta.IsStatusConditionTrue(gb.Status.Conditions, spawnpointv1alpha1.GameBuildConditionDownloaded):
 		res, err = r.reconcileDownload(ctx, gb)
 	default:
@@ -324,7 +327,7 @@ func (r *GameBuildReconciler) reconcileSnapshot(ctx context.Context, gb *spawnpo
 			r.setCondition(gb, s, spawnpointv1alpha1.GameBuildConditionSnapshotReady, metav1.ConditionTrue,
 				ReasonSnapshotReadyToUse, fmt.Sprintf("volume snapshot %s is ready to use", snap.Name))
 			r.setCondition(gb, s, spawnpointv1alpha1.GameBuildConditionVerified, metav1.ConditionUnknown,
-				ReasonVerificationPending, "verification with a test GameServer is not implemented yet (M4)")
+				ReasonVerificationPending, "waiting for the test pod")
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -334,7 +337,7 @@ func (r *GameBuildReconciler) reconcileSnapshot(ctx context.Context, gb *spawnpo
 			r.Recorder.Eventf(gb, snap, corev1.EventTypeNormal, EventSnapshotReady, "Snapshot",
 				"Volume snapshot %s is ready to use", snap.Name)
 		}
-		return ctrl.Result{}, nil
+		return r.reconcileVerify(ctx, gb)
 	}
 
 	// A snapshot that was just created has no creation timestamp in our copy yet.
