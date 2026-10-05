@@ -270,6 +270,8 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 	pod := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(labels)},
 		Spec: corev1.PodSpec{
+			// Part of the Fleet spec and so of its hash: a change rolls the Ready servers.
+			ImagePullSecrets:   cfg.ImagePullSecrets,
 			EnableServiceLinks: new(false),
 			NodeSelector:       nodeSelector,
 			Tolerations: []corev1.Toleration{{

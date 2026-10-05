@@ -60,6 +60,16 @@ spec:
             - --fleet-max-replicas={{ $c.fleetMaxReplicas }}
             - --metallb-address-pool={{ $c.metallbAddressPool }}
             - --lease-retention={{ $c.leaseRetention }}
+            {{- with .Values.imagePullSecrets }}
+            # The pods it creates run the same private image (verification pod, game servers).
+            {{- $names := list }}
+            {{- range . }}{{ $names = append $names .name }}{{ end }}
+            - --image-pull-secrets={{ join "," $names }}
+            {{- end }}
+            - --steam-token={{ $c.steamToken }}
+            {{- with .Values.api }}
+            - --internal-api-url=http://{{ .service.name }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ .internal.port }}
+            {{- end }}
             {{- with $c.build.nodeSelector }}
             {{- $pairs := list }}
             {{- range $k, $v := . }}{{ $pairs = append $pairs (printf "%s=%s" $k $v) }}{{ end }}

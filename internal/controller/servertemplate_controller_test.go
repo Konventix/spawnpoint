@@ -42,6 +42,9 @@ import (
 
 const testTemplate = "cs2-competitive"
 
+// testPullSecrets are the --image-pull-secrets of the test configs.
+var testPullSecrets = []corev1.LocalObjectReference{{Name: "spawnpoint-registry-pull"}}
+
 var _ = Describe("ServerTemplate Controller", func() {
 	var (
 		ns       string
@@ -106,6 +109,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(*pod.SecurityContext.RunAsGroup).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.FSGroup).To(Equal(int64(1000)))
 		Expect(pod.ServiceAccountName).To(BeEmpty(), "Agones sets its SDK service account")
+		Expect(pod.ImagePullSecrets).To(Equal(testPullSecrets), "rcon-init and sidecar run the private Spawnpoint image")
 
 		Expect(pod.InitContainers).To(HaveLen(1))
 		Expect(pod.InitContainers[0].Image).To(Equal(testSpawnpointImage))
@@ -227,6 +231,18 @@ var _ = Describe("ServerTemplate Controller", func() {
 		pod = getFleet(ns, tpl.Name).Spec.Template.Spec.Template.Spec
 		Expect(pod.InitContainers).To(HaveLen(1))
 		Expect(pod.Containers[0].Env).NotTo(ContainElement(HaveField("Name", SteamTokenEnv)))
+	})
+
+	It("rolls the Fleet when the image pull secrets change", func() {
+		createVerifiedBuild(ns, "1000", nil)
+		tpl := createTemplate(ns, nil)
+		reconcileTemplate(r, tpl)
+		before := getFleet(ns, tpl.Name).Annotations[AnnotationSpecHash]
+		r.Config.ImagePullSecrets = []corev1.LocalObjectReference{testPullSecrets[0], {Name: "second"}}
+		reconcileTemplate(r, tpl)
+		fleet := getFleet(ns, tpl.Name)
+		Expect(fleet.Annotations[AnnotationSpecHash]).NotTo(Equal(before))
+		Expect(fleet.Spec.Template.Spec.Template.Spec.ImagePullSecrets).To(HaveLen(2))
 	})
 
 	It("follows a new Verified build and keeps the replicas of the autoscaler", func() {
@@ -453,8 +469,9 @@ func newTestTemplateReconciler(recorder *events.FakeRecorder) *ServerTemplateRec
 			AddressPool:      "gameserver",
 			ServiceIPTimeout: time.Minute,
 			// The pod layout before M8; "runs servers with a claimed Steam token" covers required.
-			SteamToken:     spawnpointv1alpha1.SteamTokenDisabled,
-			InternalAPIURL: "http://spawnpoint-api.cs2.svc:8082",
+			SteamToken:       spawnpointv1alpha1.SteamTokenDisabled,
+			InternalAPIURL:   "http://spawnpoint-api.cs2.svc:8082",
+			ImagePullSecrets: testPullSecrets,
 		},
 	}
 }

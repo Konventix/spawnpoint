@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 )
 
@@ -65,6 +67,8 @@ type FleetConfig struct {
 	SteamToken spawnpointv1alpha1.SteamTokenPolicy
 	// InternalAPIURL is the base URL of the internal API that token-claim calls.
 	InternalAPIURL string
+	// ImagePullSecrets of the game server pods (Spawnpoint image in rcon-init, sidecar, token-claim).
+	ImagePullSecrets []corev1.LocalObjectReference
 }
 
 // Validate reports configuration errors that would make every fleet fail.

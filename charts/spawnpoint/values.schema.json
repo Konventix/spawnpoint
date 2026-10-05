@@ -116,6 +116,7 @@
             "optional": {"type": "boolean"}
           }
         },
+        "steamToken": {"type": "string", "enum": ["required", "disabled"]},
         "extraArgs": {"$ref": "#/definitions/stringList"},
         "extraEnv": {"type": "array"},
         "resources": {"$ref": "#/definitions/resources"},
@@ -156,7 +157,8 @@
           "additionalProperties": false,
           "properties": {
             "enabled": {"type": "boolean"},
-            "port": {"type": "integer", "minimum": 1, "maximum": 65535, "not": {"const": 8080}}
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535, "not": {"const": 8080}},
+            "gameServerServiceAccount": {"type": "string", "minLength": 1}
           }
         },
         "extraArgs": {"$ref": "#/definitions/stringList"},

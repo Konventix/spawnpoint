@@ -14,8 +14,9 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
-# Pull secrets of the chart's own pods (the registry is private). The pods the controller creates
-# (build verifier, game servers) are not covered, see docs/deployment.md.
+# Pull secrets (the registry is private): the chart's own pods, and through --image-pull-secrets
+# also the pods the controller creates with the Spawnpoint image (build verification pod, game
+# server pods with rcon-init, sidecar and token-claim). The Secrets must exist in the namespace.
 imagePullSecrets: []
 
 # Third-party images, pinned by digest (spec §9). cs2 is the game server image of the fleets and the
@@ -76,6 +77,9 @@ controller:
     existingSecret: spawnpoint-steam
     secretKey: STEAM_API_KEY
     optional: true
+  # steamToken of templates without their own (--steam-token, spec §5.1): required (every server
+  # claims a GSLT from the token pool via api.internal) or disabled (LAN operation without GSLT).
+  steamToken: required
   # Further flags, e.g. --verify-cpu=4. kind uses this for the fake game server flags.
   extraArgs: []
   extraEnv: []
@@ -103,12 +107,15 @@ api:
   # Minimum available api pods during voluntary disruptions (only rendered with replicas > 1).
   pdb:
     minAvailable: 1
-  # Internal endpoints for game server pods (token claim, M8). Off until the api serves them; the
-  # flag that sets the listener belongs in extraArgs. Opens the port from pods in the release
-  # namespace and adds it to the Service.
+  # Internal endpoints for game server pods (token claim, M8, spec §7): --internal-bind-address,
+  # an extra Service port, reachable from the pods in the release namespace. Needed whenever a
+  # template runs with steamToken required; the controller points token-claim at
+  # http://<service.name>.<namespace>.svc.cluster.local:<port>.
   internal:
-    enabled: false
-    port: 8081
+    enabled: true
+    port: 8082
+    # ServiceAccount of the game server pods (Agones' SDK ServiceAccount, --gameserver-service-account).
+    gameServerServiceAccount: agones-sdk
   extraArgs: []
   extraEnv: []
   resources:

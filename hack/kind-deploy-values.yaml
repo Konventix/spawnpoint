@@ -11,6 +11,8 @@ controller:
   goldenPVC:
     name: kind-deploy-golden
   fleetMaxReplicas: 2
+  # No Steam key in kind-deploy: servers start without GSLT (make kind-token-smoke covers tokens).
+  steamToken: disabled
   webhook:
     existingSecret: spawnpoint-webhook
     secretKey: secret

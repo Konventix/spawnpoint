@@ -103,6 +103,7 @@ var _ = Describe("GameBuild verification", func() {
 		spec := pod.Spec
 		Expect(spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
 		Expect(*spec.AutomountServiceAccountToken).To(BeFalse())
+		Expect(spec.ImagePullSecrets).To(Equal(testPullSecrets), "the verifier runs the private Spawnpoint image")
 		Expect(*spec.SecurityContext.RunAsUser).To(Equal(int64(1000)))
 		Expect(*spec.SecurityContext.FSGroup).To(Equal(int64(1000)))
 		Expect(spec.NodeSelector).To(HaveKeyWithValue(testWorkloadKey, testWorkload))

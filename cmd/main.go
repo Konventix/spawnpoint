@@ -122,7 +122,7 @@ func main() {
 		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
 			"The manager caches only this namespace.")
 	var buildCfg controller.BuildConfig
-	var buildNodeSelector, buildTolerations string
+	var buildNodeSelector, buildTolerations, imagePullSecrets string
 	flag.StringVar(&buildCfg.GoldenPVC, "golden-pvc", controller.DefaultGoldenPVC, "Golden PVC the build Job updates.")
 	flag.StringVar(&buildCfg.VolumeSnapshotClass, "volume-snapshot-class", controller.DefaultVolumeSnapshotClass,
 		"VolumeSnapshotClass of the build snapshots.")
@@ -132,6 +132,9 @@ func main() {
 		"Shell snippet that replaces the steamcmd download in the build Job (tests and kind only). "+
 			"The buildid check always runs afterwards.")
 	flag.StringVar(&buildNodeSelector, "build-node-selector", "", "Node selector of the build pod: key=value,...")
+	flag.StringVar(&imagePullSecrets, "image-pull-secrets", "",
+		"Controller: Secrets (name,name,... in --namespace) the pods it creates with the Spawnpoint image get as "+
+			"imagePullSecrets: the verification pod and the game server pods.")
 	flag.StringVar(&buildTolerations, "build-tolerations", controller.DefaultBuildTolerations,
 		"Tolerations of the build pod: key[=value][:Effect],...")
 	flag.DurationVar(&buildCfg.JobDeadline, "build-job-deadline", controller.DefaultBuildJobDeadline,
@@ -300,6 +303,10 @@ func main() {
 		setupLog.Error(err, "Invalid --build-node-selector")
 		os.Exit(2)
 	}
+	if buildCfg.ImagePullSecrets, err = controller.ParseImagePullSecrets(imagePullSecrets); err != nil {
+		setupLog.Error(err, "Invalid --image-pull-secrets")
+		os.Exit(2)
+	}
 	if buildCfg.Tolerations, err = controller.ParseTolerations(buildTolerations); err != nil {
 		setupLog.Error(err, "Invalid --build-tolerations")
 		os.Exit(2)
@@ -319,6 +326,7 @@ func main() {
 	fleetCfg.GoldenPVC = buildCfg.GoldenPVC
 	fleetCfg.CS2Image = buildCfg.CS2Image
 	fleetCfg.SpawnpointImage = buildCfg.SpawnpointImage
+	fleetCfg.ImagePullSecrets = buildCfg.ImagePullSecrets
 	fleetCfg.MaxReplicas = int32(min(fleetMaxReplicas, math.MaxInt32)) //nolint:gosec // bounded above
 	fleetCfg.SteamToken = spawnpointv1alpha1.SteamTokenPolicy(steamToken)
 	if err := fleetCfg.Validate(); err != nil {

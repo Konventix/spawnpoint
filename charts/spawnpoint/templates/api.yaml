@@ -52,6 +52,13 @@ spec:
             - --api-bind-address=:8080
             - --oidc-issuer-url={{ required "api.oidc.issuerURL is required" $a.oidc.issuerURL }}
             - --oidc-audience={{ required "api.oidc.audience is required" $a.oidc.audience }}
+            {{- if $a.internal.enabled }}
+            # Token claim of the game server pods (spec §7), its own port for the NetworkPolicy.
+            - --internal-bind-address=:{{ $a.internal.port }}
+            - --gameserver-service-account={{ $a.internal.gameServerServiceAccount }}
+            {{- else }}
+            - --internal-bind-address=
+            {{- end }}
             {{- include "spawnpoint.logArgs" . | nindent 12 }}
             {{- range $a.extraArgs }}
             - {{ . | quote }}
