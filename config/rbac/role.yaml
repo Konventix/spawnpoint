@@ -36,6 +36,46 @@ rules:
   - delete
   - get
 - apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - agones.dev
+  resources:
+  - fleets
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - agones.dev
+  resources:
+  - gameservers
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - autoscaling.agones.dev
+  resources:
+  - fleetautoscalers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - batch
   resources:
   - jobs
@@ -64,6 +104,7 @@ rules:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds
+  - servertemplates
   verbs:
   - get
   - list
@@ -72,11 +113,13 @@ rules:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds/finalizers
+  - servertemplates/finalizers
   verbs:
   - update
 - apiGroups:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds/status
+  - servertemplates/status
   verbs:
   - patch

@@ -1,0 +1,84 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Defaults for FleetConfig, matching the RKE2 cluster (spec §6.2).
+const (
+	// DefaultFleetStorageClass is the StorageClass of the game server clones.
+	DefaultFleetStorageClass = "ceph-rbd"
+	// DefaultFleetMaxReplicas is maxReplicas of the FleetAutoscaler: the MetalLB pool has 41
+	// addresses, one stays in reserve.
+	DefaultFleetMaxReplicas = 40
+	// DefaultMetalLBAddressPool is the MetalLB pool of the per-GameServer Services.
+	DefaultMetalLBAddressPool = "gameserver"
+	// DefaultServiceIPTimeout is how long a Service may wait for an IP before the template reports
+	// PoolExhausted.
+	DefaultServiceIPTimeout = time.Minute
+)
+
+// FleetConfig configures the template controller. It is filled from flags in cmd/main.go.
+type FleetConfig struct {
+	// GoldenPVC is the fallback for the clone size if a snapshot reports no restore size.
+	GoldenPVC string
+	// CS2Image is the game server image (the same pinned image as the build test pod).
+	CS2Image string
+	// SpawnpointImage is the image of the rcon-init and sidecar containers.
+	SpawnpointImage string
+	// StorageClass is the StorageClass of the clone of the active build's snapshot.
+	StorageClass string
+	// MaxReplicas is maxReplicas of the FleetAutoscaler (raised to bufferSize if smaller).
+	MaxReplicas int32
+	// AddressPool is the MetalLB address pool of the per-GameServer Services.
+	AddressPool string
+	// ServiceIPTimeout is how long a Service may stay without an IP before PoolExhausted.
+	ServiceIPTimeout time.Duration
+	// FakeServer replaces the cs2 container by the Spawnpoint image in the fake-cs2 role. Only for
+	// tests and kind.
+	FakeServer bool
+}
+
+// Validate reports configuration errors that would make every fleet fail.
+func (c FleetConfig) Validate() error {
+	var errs []string
+	if c.GoldenPVC == "" {
+		errs = append(errs, "golden PVC must be set")
+	}
+	errs = append(errs, checkImage("cs2", c.CS2Image)...)
+	errs = append(errs, checkImage("spawnpoint", c.SpawnpointImage)...)
+	if c.StorageClass == "" {
+		errs = append(errs, "fleet storage class must be set")
+	}
+	if c.MaxReplicas < 1 {
+		errs = append(errs, "fleet max replicas must be positive")
+	}
+	if c.AddressPool == "" {
+		errs = append(errs, "MetalLB address pool must be set")
+	}
+	if c.ServiceIPTimeout <= 0 {
+		errs = append(errs, "service IP timeout must be positive")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid fleet config: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}

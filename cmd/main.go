@@ -17,9 +17,11 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"flag"
+	"math"
 	"os"
 	"os/signal"
 	"syscall"
@@ -29,6 +31,9 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
+	autoscalingv1 "agones.dev/agones/pkg/apis/autoscaling/v1"
+	agonessdk "agones.dev/agones/sdks/go"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -45,6 +50,7 @@ import (
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
@@ -60,6 +66,8 @@ func init() {
 
 	utilruntime.Must(spawnpointv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(snapshotv1.AddToScheme(scheme))
+	utilruntime.Must(agonesv1.AddToScheme(scheme))
+	utilruntime.Must(autoscalingv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -96,7 +104,9 @@ func main() {
 	var role, namespace string
 	flag.StringVar(&role, "role", roleController,
 		"What this process runs: "+roleController+" (the manager), "+roleVersionWatcher+" (one version check, spec §6.4), "+
-			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3) or "+
+			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3), "+
+			controller.RoleRCONInit+" (RCON password init container of a game server pod, spec §9), "+
+			controller.RoleSidecar+" (Agones SDK sidecar of a game server pod, spec §9) or "+
 			controller.RoleFakeCS2+" (fake game server for kind and tests).")
 	flag.StringVar(&namespace, "namespace", controller.DefaultNamespace,
 		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
@@ -135,6 +145,28 @@ func main() {
 	flag.BoolVar(&buildCfg.VerifyFakeServer, "verify-fake-server", false,
 		"Run the Spawnpoint image as a fake game server (role "+controller.RoleFakeCS2+") in the test pod "+
 			"instead of CS2. Tests and kind only.")
+	var fleetCfg controller.FleetConfig
+	var fleetMaxReplicas int
+	flag.StringVar(&fleetCfg.StorageClass, "fleet-storage-class", controller.DefaultFleetStorageClass,
+		"StorageClass of the game server clones of the active build's snapshot.")
+	flag.IntVar(&fleetMaxReplicas, "fleet-max-replicas", controller.DefaultFleetMaxReplicas,
+		"maxReplicas of a template's FleetAutoscaler (raised to bufferSize if smaller).")
+	flag.StringVar(&fleetCfg.AddressPool, "metallb-address-pool", controller.DefaultMetalLBAddressPool,
+		"MetalLB address pool of the per-GameServer LoadBalancer Services.")
+	flag.DurationVar(&fleetCfg.ServiceIPTimeout, "service-ip-timeout", controller.DefaultServiceIPTimeout,
+		"How long a GameServer Service may wait for an IP before the template reports PoolExhausted.")
+	flag.BoolVar(&fleetCfg.FakeServer, "fleet-fake-server", false,
+		"Run the Spawnpoint image as a fake game server (role "+controller.RoleFakeCS2+") in the fleets "+
+			"instead of CS2. Tests and kind only.")
+	var sidecarOpts sidecar.Options
+	var passwordFile string
+	flag.StringVar(&passwordFile, "rcon-password-file", "",
+		"rcon-init, sidecar and fake game server: file with the RCON password (rcon-init writes it). "+
+			"Default "+controller.RCONPasswordFile+" for rcon-init and sidecar.")
+	flag.StringVar(&sidecarOpts.PublicIPFile, "public-ip-file", controller.PublicIPFile,
+		"Sidecar: where to write the public IP of the GameServer's Service for cs2.")
+	flag.DurationVar(&sidecarOpts.ReadyTimeout, "ready-timeout", 10*time.Minute,
+		"Sidecar: how long the server may take to answer RCON status once the public IP is known.")
 	var verifierOpts verifier.Options
 	var fakeOpts verifier.FakeServerOptions
 	var terminationLog string
@@ -169,8 +201,15 @@ func main() {
 		os.Exit(runBuildVerifier(verifierOpts, terminationLog))
 	case controller.RoleFakeCS2:
 		fakeOpts.Password = os.Getenv(verifier.PasswordEnv)
+		fakeOpts.PasswordFile = passwordFile
 		fakeOpts.AppID = appID
 		os.Exit(runFakeCS2(fakeOpts))
+	case controller.RoleRCONInit:
+		os.Exit(runRCONInit(cmp.Or(passwordFile, controller.RCONPasswordFile)))
+	case controller.RoleSidecar:
+		sidecarOpts.RCONAddress = verifierOpts.Address
+		sidecarOpts.PasswordFile = cmp.Or(passwordFile, controller.RCONPasswordFile)
+		os.Exit(runSidecar(sidecarOpts))
 	case roleVersionWatcher:
 		watchOpts.Namespace = namespace
 		watchOpts.Game = spawnpointv1alpha1.Game(game)
@@ -200,6 +239,14 @@ func main() {
 	}
 	if err := buildCfg.Validate(); err != nil {
 		setupLog.Error(err, "Invalid build configuration")
+		os.Exit(2)
+	}
+	fleetCfg.GoldenPVC = buildCfg.GoldenPVC
+	fleetCfg.CS2Image = buildCfg.CS2Image
+	fleetCfg.SpawnpointImage = buildCfg.SpawnpointImage
+	fleetCfg.MaxReplicas = int32(min(fleetMaxReplicas, math.MaxInt32)) //nolint:gosec // bounded above
+	if err := fleetCfg.Validate(); err != nil {
+		setupLog.Error(err, "Invalid fleet configuration")
 		os.Exit(2)
 	}
 
@@ -307,6 +354,16 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "gamebuild")
 		os.Exit(1)
 	}
+	if err := (&controller.ServerTemplateReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorder("servertemplate-controller"),
+		Config:    fleetCfg,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "servertemplate")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -372,6 +429,51 @@ func runFakeCS2(o verifier.FakeServerOptions) int {
 	defer cancel()
 	if err := verifier.RunFakeServer(ctrl.LoggerInto(ctx, log), o); err != nil {
 		log.Error(err, "Fake game server failed")
+		return 1
+	}
+	return 0
+}
+
+// runRCONInit writes the RCON password of a game server pod (spec §9) and returns the process exit
+// code. The password itself is never logged.
+func runRCONInit(path string) int {
+	log := ctrl.Log.WithName("rcon-init")
+	created, err := sidecar.WritePassword(path)
+	if err != nil {
+		log.Error(err, "Failed to write the RCON password", "file", path)
+		return 1
+	}
+	if created {
+		log.Info("Wrote a new RCON password", "file", path)
+	} else {
+		log.Info("Kept the existing RCON password", "file", path)
+	}
+	return 0
+}
+
+// runSidecar connects to the Agones SDK server of the pod and runs the sidecar (spec §9) until the
+// pod stops. It returns the process exit code.
+func runSidecar(o sidecar.Options) int {
+	log := ctrl.Log.WithName("sidecar")
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	var sdk *agonessdk.SDK
+	for attempt := 1; ; attempt++ {
+		// NewSDK blocks up to 30s until the SDK server answers.
+		s, err := agonessdk.NewSDK()
+		if err == nil {
+			sdk = s
+			break
+		}
+		log.Info("Agones SDK not reachable yet", "attempt", attempt, "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if err := sidecar.Run(ctrl.LoggerInto(ctx, log), sdk, o); err != nil {
+		log.Error(err, "Sidecar stopped, health pings end")
 		return 1
 	}
 	return 0

@@ -3,7 +3,8 @@
 # Owned by Spawnpoint (spec §9): embedded into the controller, which keeps it in the ConfigMap
 # spawnpoint-cs2-entry and mounts it over /home/steam/entry.sh of the cs2 container. Keep it in
 # step with the pinned joedwards32/cs2 image (DefaultCS2Image) when that digest changes.
-# sxcs patches: CS2_SKIP_UPDATE (game files come from a snapshot clone), /shared/public_ip.
+# sxcs patches: CS2_SKIP_UPDATE (game files come from a snapshot clone), SPAWNPOINT_SHARED_DIR
+# (RCON password and public IP from the shared dir of fleet pods), net_public_adr.
 
 # Debug
 
@@ -19,6 +20,24 @@ if [[ $DEBUG -eq 2 ]] || [[ $DEBUG -eq 3 ]]; then
     CS2_LOG_DETAIL=3
     CS2_LOG_ITEMS=1
 fi
+
+## sxcs patch: Spawnpoint fleet pods (spec §9). The rcon-init container wrote the RCON password and
+## the sidecar writes the public IP of the GameServer's LoadBalancer Service into the shared dir.
+## Read the password before server.cfg is rendered and wait for the IP so net_public_adr is right.
+if [[ -n "${SPAWNPOINT_SHARED_DIR}" ]]; then
+    if [[ -s "${SPAWNPOINT_SHARED_DIR}/rcon_password" ]]; then
+        CS2_RCONPW="$(< "${SPAWNPOINT_SHARED_DIR}/rcon_password")"
+    fi
+    waited=0
+    until [[ -s "${SPAWNPOINT_SHARED_DIR}/public_ip" ]]; do
+        if (( waited % 30 == 0 )); then
+            echo "Waiting for the public IP in ${SPAWNPOINT_SHARED_DIR}/public_ip (${waited}s)"
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+fi
+SPAWNPOINT_PUBLIC_IP_FILE="${SPAWNPOINT_SHARED_DIR:-/shared}/public_ip"
 
 # Create App Dir
 mkdir -p "${STEAMAPPDIR}" || true
@@ -211,9 +230,9 @@ if [[ ! -z $CS2_RCON_PORT ]]; then
     socat TCP-LISTEN:"${CS2_RCON_PORT}",fork TCP:127.0.0.1:"${CS2_PORT}" &
 fi
 
-## sxcs patch: public address assigned by the per-pod LoadBalancer Service (see 60-agones-fleet.yaml)
-if [[ -s /shared/public_ip ]]; then
-    CS2_ADDITIONAL_ARGS="${CS2_ADDITIONAL_ARGS} +net_public_adr $(cat /shared/public_ip)"
+## sxcs patch: public address of the GameServer's LoadBalancer Service (spec §6.2, §9)
+if [[ -s "${SPAWNPOINT_PUBLIC_IP_FILE}" ]]; then
+    CS2_ADDITIONAL_ARGS="${CS2_ADDITIONAL_ARGS} +net_public_adr $(< "${SPAWNPOINT_PUBLIC_IP_FILE}")"
 fi
 
 echo "Starting CS2 Dedicated Server"

@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/go-logr/logr"
 
@@ -37,6 +38,9 @@ type FakeServerOptions struct {
 	Listen string
 	// Password is the RCON password.
 	Password string
+	// PasswordFile, if Password is empty, is a file holding the RCON password (written by
+	// rcon-init in a fleet pod, spec §9).
+	PasswordFile string
 	// InstallDir is where the game volume is mounted. The fake reads the installed buildid from
 	// the app manifest there, which proves the test pod got a clone of the right snapshot.
 	InstallDir string
@@ -52,11 +56,25 @@ func FakeVersionOutput(buildID string) string {
 	return fmt.Sprintf("Protocol version 14000 [1000/1000]\nExe version 1.0.0.%s (csgo)\nExe build: 00:00:00 Jan  1 2026 (1) (730)\n", buildID)
 }
 
+// FakeStatusOutput is what the fake server answers to "status": a shortened CS2 status with the
+// map line the sidecar's readiness check sees on a real server.
+func FakeStatusOutput(buildID string) string {
+	return fmt.Sprintf("Server:  Running [0.0.0.0:27015]\nversion : 1.0.0.%s/14000 secure\n"+
+		"spawngroup(  1)  : SV:  [1: de_dust2 | main lump | mapload]\n", buildID)
+}
+
 // RunFakeServer serves RCON like a started CS2 server until ctx is done. It fails at once if the
 // game volume holds no app manifest, like a real server without game files would.
 // It logs to the logger in ctx.
 func RunFakeServer(ctx context.Context, o FakeServerOptions) error {
 	log := logr.FromContextOrDiscard(ctx)
+	if o.Password == "" && o.PasswordFile != "" {
+		b, err := os.ReadFile(o.PasswordFile)
+		if err != nil {
+			return fmt.Errorf("read RCON password: %w", err)
+		}
+		o.Password = strings.TrimSpace(string(b))
+	}
 	if o.Password == "" {
 		return errors.New("no RCON password given")
 	}
@@ -71,14 +89,18 @@ func RunFakeServer(ctx context.Context, o FakeServerOptions) error {
 	}
 	buildID := string(m[1])
 	out := FakeVersionOutput(buildID)
+	statusOut := FakeStatusOutput(buildID)
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", o.Listen)
 	if err != nil {
 		return err
 	}
 	s := &rcon.Server{Password: o.Password, Handler: func(cmd string) string {
-		if cmd == "version" {
+		switch cmd {
+		case "version":
 			return out
+		case "status":
+			return statusOut
 		}
 		return "Unknown command '" + cmd + "'\n"
 	}}
