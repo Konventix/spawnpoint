@@ -91,10 +91,13 @@ var _ = Describe("GameBuild Controller", func() {
 		Expect(*pod.SecurityContext.RunAsUser).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.RunAsGroup).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.FSGroup).To(Equal(int64(1000)))
-		Expect(pod.NodeSelector).To(HaveKeyWithValue(testWorkloadKey, testWorkload))
-		Expect(pod.Tolerations).To(ContainElement(corev1.Toleration{
-			Key: testWorkloadKey, Operator: corev1.TolerationOpEqual, Value: testWorkload, Effect: corev1.TaintEffectNoSchedule,
-		}))
+		Expect(pod.NodeSelector).To(BeEmpty(), "builds stay off the game server node")
+		Expect(pod.Tolerations).To(BeEmpty())
+		bres := pod.Containers[0].Resources
+		Expect(bres.Requests.Cpu().String()).To(Equal("500m"))
+		Expect(bres.Requests.Memory().String()).To(Equal("1Gi"))
+		Expect(bres.Limits.Memory().String()).To(Equal("2Gi"))
+		Expect(bres.Limits).NotTo(HaveKey(corev1.ResourceCPU))
 		Expect(pod.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(testGoldenPVC))
 		Expect(pod.Containers[0].Image).To(Equal(testImage))
 		Expect(pod.Containers[0].Env).To(ContainElements(
@@ -322,7 +325,7 @@ var _ = Describe("GameBuild Controller", func() {
 
 // newTestReconciler returns a reconciler talking to envtest without a cache.
 func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
-	tolerations, err := ParseTolerations(DefaultBuildTolerations)
+	tolerations, err := ParseTolerations(DefaultVerifyTolerations)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
 	return &GameBuildReconciler{
 		Client:    k8sClient,
@@ -333,18 +336,22 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 			GoldenPVC:           testGoldenPVC,
 			VolumeSnapshotClass: "csi-rbd-snap",
 			SteamCMDImage:       testImage,
-			NodeSelector:        map[string]string{testWorkloadKey: testWorkload},
-			Tolerations:         tolerations,
-			JobDeadline:         time.Hour,
-			SnapshotTimeout:     30 * time.Minute,
-			CS2Image:            testCS2Image,
-			SpawnpointImage:     testSpawnpointImage,
-			VerifyStorageClass:  "ceph-rbd",
-			VerifyTimeout:       15 * time.Minute,
-			VerifyCPU:           resource.MustParse("2"),
-			VerifyMemory:        resource.MustParse("4Gi"),
-			ImagePullSecrets:    testPullSecrets,
-			LogArgs:             testLogArgs,
+			// The build Job has no placement (default); the test pod runs on the game server node.
+			BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),
+			BuildMemoryRequest: resource.MustParse(DefaultBuildMemoryRequest),
+			BuildMemoryLimit:   resource.MustParse(DefaultBuildMemoryLimit),
+			VerifyNodeSelector: map[string]string{testWorkloadKey: testWorkload},
+			VerifyTolerations:  tolerations,
+			JobDeadline:        time.Hour,
+			SnapshotTimeout:    30 * time.Minute,
+			CS2Image:           testCS2Image,
+			SpawnpointImage:    testSpawnpointImage,
+			VerifyStorageClass: "ceph-rbd",
+			VerifyTimeout:      15 * time.Minute,
+			VerifyCPU:          resource.MustParse("2"),
+			VerifyMemory:       resource.MustParse("4Gi"),
+			ImagePullSecrets:   testPullSecrets,
+			LogArgs:            testLogArgs,
 		},
 	}
 }

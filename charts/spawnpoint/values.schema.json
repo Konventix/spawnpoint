@@ -105,6 +105,36 @@
           "additionalProperties": false,
           "properties": {
             "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+            "tolerations": {"$ref": "#/definitions/stringList"},
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {"type": ["string", "number"]},
+                    "memory": {"type": "string"}
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {"type": ["string", "number"]},
+                    "memory": {"type": "string"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "verify": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
             "tolerations": {"$ref": "#/definitions/stringList"}
           }
         },

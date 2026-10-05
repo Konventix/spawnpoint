@@ -91,7 +91,8 @@ backwards compatible while the other release runs an older version.
 | `controller.goldenPVC.{name,create,storageClass,size}` | `cs2-golden`, `false`, `ceph-rbd-retain`, `200Gi` | |
 | `controller.volumeSnapshotClass`, `verifyStorageClass`, `fleetStorageClass` | `csi-rbd-snap`, `ceph-rbd`, `ceph-rbd` | |
 | `controller.metallbAddressPool`, `fleetMaxReplicas`, `leaseRetention` | `gameserver`, 40, 72h | |
-| `controller.build.nodeSelector` / `tolerations` | `{}` / `sxcs.de/workload=gameserver:NoSchedule` | |
+| `controller.build.{nodeSelector,tolerations,resources}` | `{}`, `[]`, requests 500m/1Gi, memory limit 2Gi, no CPU limit | The build Job stays off the tainted game server node (incident 2026-10-05: node reboot during a build there); the golden PVC is Ceph RBD, attachable from any node. `--build-*` flags. kind must pass the game server toleration (its hostpath volumes live only there). |
+| `controller.verify.{nodeSelector,tolerations}` | `sxcs.de/workload: gameserver`, `[sxcs.de/workload=gameserver:NoSchedule]` | The verification test pod runs on the game server node (CS2 needs AVX). `--verify-node-selector`, `--verify-tolerations`. |
 | `controller.webhook.{url,existingSecret,secretKey,giveUp}` | `""`, `spawnpoint-webhook`, `secret`, 1h | Empty url disables webhooks and the secret mount. |
 | `controller.steam.{existingSecret,secretKey,optional}` | `spawnpoint-steam`, `STEAM_API_KEY`, `true` | Env `STEAM_API_KEY` in the controller only (spec §12). Without a key the token pool does not run. |
 | `controller.steamToken` | `required` | `--steam-token`: templates without `steamToken` claim a GSLT (`required`) or start without (`disabled`, LAN; `values-dev.yaml` and kind until the key is there). |

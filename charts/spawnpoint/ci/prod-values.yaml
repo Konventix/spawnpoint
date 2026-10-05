@@ -7,9 +7,6 @@ imagePullSecrets:
 controller:
   goldenPVC:
     create: true
-  build:
-    nodeSelector:
-      sxcs.de/workload: gameserver
   webhook:
     url: http://konventix.konventix.svc.cluster.local/webhooks/spawnpoint
 api:

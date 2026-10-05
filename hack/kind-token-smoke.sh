@@ -229,6 +229,7 @@ echo "--- controller (fake Steam, steamToken required by default), log: $CONTROL
   --golden-pvc="$GOLDEN" \
   --steamcmd-image="$BUSYBOX_IMAGE" \
   --build-download-script="$FAKE_DOWNLOAD" \
+  --build-tolerations=sxcs.de/workload=gameserver:NoSchedule \
   --spawnpoint-image="$IMAGE" \
   --verify-fake-server \
   --verify-cpu=100m \

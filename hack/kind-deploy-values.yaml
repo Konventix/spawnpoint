@@ -13,6 +13,11 @@ controller:
   fleetMaxReplicas: 2
   # No Steam key in kind-deploy: servers start without GSLT (make kind-token-smoke covers tokens).
   steamToken: disabled
+  # kind's hostpath volumes only exist on the game server node, so the build Job must tolerate its
+  # taint (production builds stay off that node).
+  build:
+    tolerations:
+      - sxcs.de/workload=gameserver:NoSchedule
   webhook:
     existingSecret: spawnpoint-webhook
     secretKey: secret

@@ -191,8 +191,8 @@ func newVerifyPod(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig, snapshotNam
 			AutomountServiceAccountToken:  new(false),
 			EnableServiceLinks:            new(false),
 			TerminationGracePeriodSeconds: new(int64(10)),
-			NodeSelector:                  cfg.NodeSelector,
-			Tolerations:                   cfg.Tolerations,
+			NodeSelector:                  cfg.VerifyNodeSelector,
+			Tolerations:                   cfg.VerifyTolerations,
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsUser:           &uid,
 				RunAsGroup:          &uid,

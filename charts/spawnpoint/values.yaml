@@ -58,9 +58,26 @@ controller:
   metallbAddressPool: gameserver
   leaseRetention: 72h
   build:
-    # Node selector of the build pod (--build-node-selector).
+    # Placement of the build Job's pod (--build-node-selector, --build-tolerations). Empty: the
+    # Job never lands on the tainted game server node, builds must not compete with matches.
     nodeSelector: {}
-    # Tolerations of the build pod, key[=value][:Effect] (--build-tolerations).
+    # key[=value][:Effect]
+    tolerations: []
+    # Resources of the build container (--build-cpu-request, --build-memory-request,
+    # --build-memory-limit, --build-cpu-limit). No CPU limit by default: a download should not be
+    # throttled hard.
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        memory: 2Gi
+        # cpu: "2"
+  # Placement of the verification test pod (--verify-node-selector, --verify-tolerations): the game
+  # server node, because CS2 needs AVX and real servers run there.
+  verify:
+    nodeSelector:
+      sxcs.de/workload: gameserver
     tolerations:
       - sxcs.de/workload=gameserver:NoSchedule
   # Webhook delivery to Konventix (spec §7). Empty url disables webhooks.
