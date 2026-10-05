@@ -1,6 +1,13 @@
 # Pipeline: lint and test on every MR and on main; build the image on every MR (proves the
 # Dockerfile) and publish it from main as an immutable sha- tag. e2e on kind is manual for now.
 #
+# A release tag (vX.Y.Z or vX.Y.Z-rc.N) runs only the two release jobs (the konventix/konventix
+# pattern, docs/deployment.md): release:image names the sha- image main already built and
+# published as X.Y.Z (a registry operation, no rebuild), then release:chart packages the chart with
+# version and appVersion X.Y.Z and the image digest pinned and pushes it to
+# oci://registry.sxcs.de/spawnpoint/spawnpoint/charts/spawnpoint. Image first, chart second: a chart
+# the HelmOp can see always has its image.
+#
 # All images are pinned to exact versions, like the other sxcs.de repos: a floating tag would let an
 # upstream release break the pipeline without a commit here. Upgrades are a deliberate MR.
 
@@ -9,12 +16,15 @@ stages:
   - test
   - build
   - e2e
+  - release
 
 variables:
   # go.mod pins the toolchain (go1.26.8); this image already is that version, so nothing is fetched.
   GO_IMAGE: golang:1.26.8-bookworm
   DOCKER_IMAGE: docker:29.1.4-cli
   DIND_IMAGE: docker:29.1.4-dind
+  HELM_VERSION: v3.19.0
+  HELM_IMAGE: alpine/helm:3.19.0
   # GitLab only caches paths under the project directory, but controller-gen (paths=./...) would
   # walk into a module cache there. .go-cache moves the cached GOPATH out of the checkout and back.
   GOPATH: /tmp/gopath
@@ -22,6 +32,8 @@ variables:
   GOFLAGS: -buildvcs=false
   # Immutable tags only: a push to main is found by its sha.
   IMAGE_SHA_TAG: sha-$CI_COMMIT_SHORT_SHA
+  # helm push appends the chart name: charts land at <project registry>/charts/spawnpoint:<version>.
+  CHART_REPOSITORY: oci://$CI_REGISTRY_IMAGE/charts
 
 workflow:
   rules:
@@ -34,6 +46,14 @@ workflow:
 default:
   image: $GO_IMAGE
   interruptible: true
+
+# Branch and MR jobs. A tag pipeline runs only the release jobs: the tagged commit already went
+# through main's pipeline.
+.not-on-tags:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
 
 .go-cache:
   before_script:
@@ -61,17 +81,33 @@ default:
 
 lint:
   stage: lint
-  extends: .go-cache
+  extends: [.go-cache, .not-on-tags]
   script:
     - make lint
 
+# helm lint (CI fixture and dev values), helm template | kubeconform, the values schema rejects
+# unknown keys, and test/chart: the rendered Roles grant exactly the generated RBAC rules, the
+# rendered CRDs equal config/crd/bases, every Deployment runs the chart's image with probes,
+# resources and a restricted security context.
+lint:chart:
+  stage: lint
+  extends: [.go-cache, .not-on-tags]
+  before_script:
+    - !reference [.go-cache, before_script]
+    - curl -sSLf "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
+  script:
+    - make chart-test
+    # chart-test refreshes the chart's copies of the CRDs and RBAC rules (make chart-sync).
+    - git diff --exit-code -- charts/ || { echo "run 'make manifests' and commit the chart files"; exit 1; }
+
 test:
   stage: test
-  extends: .go-cache
+  extends: [.go-cache, .not-on-tags]
   script:
     - make test
-    # Generated files must be committed: fail if manifests/generate changed anything.
-    - git diff --exit-code -- config/ api/ || { echo "run 'make manifests generate' and commit the result"; exit 1; }
+    # Generated files must be committed: fail if manifests/generate changed anything. charts/:
+    # make manifests also copies the CRDs and RBAC rules into the chart (make chart-sync).
+    - git diff --exit-code -- config/ api/ charts/ || { echo "run 'make manifests generate' and commit the result"; exit 1; }
     - go tool cover -func=cover.out | tail -1
   coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
   artifacts:
@@ -81,7 +117,7 @@ test:
 
 build:image:
   stage: build
-  extends: .dind
+  extends: [.dind, .not-on-tags]
   image: $DOCKER_IMAGE
   needs: []
   script:
@@ -103,7 +139,6 @@ e2e:
   variables:
     KIND_API_SERVER_HOST: docker
     KUBECTL_VERSION: v1.35.7
-    HELM_VERSION: v3.19.0
   before_script:
     - !reference [.go-cache, before_script]
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends docker.io >/dev/null
@@ -116,5 +151,72 @@ e2e:
     - make kind-down || true
     - !reference [.go-cache, after_script]
   rules:
+    - if: $CI_COMMIT_TAG
+      when: never
     - when: manual
       allow_failure: true
+
+# Naming an image that already exists is a registry operation: docker buildx imagetools talks to the
+# registry and docker login stores its credentials client-side, so no dind service. DOCKER_HOST is
+# emptied because some runners set tcp://docker:2375 in their environment; without a dind service
+# that name resolves to an address that never answers and docker login hangs (konventix .registry).
+.registry:
+  image: $DOCKER_IMAGE
+  variables:
+    DOCKER_HOST: ""
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+# Releases (vX.Y.Z) and release candidates (vX.Y.Z-rc.N). A candidate is outside a HelmOp range like
+# 0.x by semver rules, so it reaches a cluster only through an exact pin.
+.release-tag:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$/
+
+# The release is the image main built and published for this commit, not a rebuild. A tag on a
+# commit main has not published (yet) fails here with a clear message; re-run it after main's
+# build:image.
+release:image:
+  stage: release
+  extends: [.registry, .release-tag]
+  needs: []
+  script:
+    - |
+      if ! docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG" > /dev/null 2>&1; then
+        echo "no published image $CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG: tag a commit main has built, or wait for its build:image and re-run" >&2
+        exit 1
+      fi
+    - docker buildx imagetools create --tag "$CI_REGISTRY_IMAGE:${CI_COMMIT_TAG#v}" "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG"
+    # The digest release:chart pins, read from the release tag itself.
+    - digest="$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:${CI_COMMIT_TAG#v}" --format '{{.Manifest.Digest}}')"
+    - echo "$digest" | grep -qE '^sha256:[a-f0-9]{64}$'
+    - echo "IMAGE_DIGEST=$digest" | tee image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+
+release:chart:
+  stage: release
+  extends: .release-tag
+  image:
+    name: $HELM_IMAGE
+    entrypoint: [""]
+  needs:
+    - job: release:image
+      artifacts: true
+  script:
+    # Pin the image: the tag is appVersion (= VERSION, image.tag stays empty), the digest comes
+    # from release:image. The packaged chart renders repository:X.Y.Z@sha256:...
+    - |
+      set -eu
+      VERSION="${CI_COMMIT_TAG#v}"
+      sed -i "s/^  digest: \"\"$/  digest: \"$IMAGE_DIGEST\"/" charts/spawnpoint/values.yaml
+      grep -q "^  digest: \"$IMAGE_DIGEST\"$" charts/spawnpoint/values.yaml
+      helm lint --strict charts/spawnpoint -f charts/spawnpoint/ci/prod-values.yaml
+      helm package charts/spawnpoint --version "$VERSION" --app-version "$VERSION" -d dist
+      helm show values "dist/spawnpoint-$VERSION.tgz" | grep -q "digest: \"$IMAGE_DIGEST\""
+      echo "$CI_REGISTRY_PASSWORD" | helm registry login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+      helm push "dist/spawnpoint-$VERSION.tgz" "$CHART_REPOSITORY"
+  artifacts:
+    expire_in: 1 year
+    paths: [dist/]
