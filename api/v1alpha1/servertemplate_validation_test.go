@@ -92,7 +92,10 @@ func TestServerTemplateCreateValidation(t *testing.T) {
 			s.Spec.PromotedBuild = exampleBuild
 			s.Spec.ConfigBundleURL = "https://cfg.sxcs.de/cs2/competitive.tar.gz"
 			s.Spec.Env = map[string]string{"CS2_SERVER_HIBERNATE": "0", "_X1": ""}
+			s.Spec.SteamToken = spawnpointv1alpha1.SteamTokenDisabled
 		}, ""},
+		{"steamToken required", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.SteamToken = spawnpointv1alpha1.SteamTokenRequired }, ""},
+		{"steamToken unknown", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.SteamToken = "optional" }, "spec.steamToken"},
 		{"promotedBuild not a name", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.PromotedBuild = "CS2_Build" }, "spec.promotedBuild"},
 		{"invalid game", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.Game = "csgo" }, "spec.game"},
 		{"invalid buildPolicy", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.BuildPolicy = "sometimes" }, "spec.buildPolicy"},

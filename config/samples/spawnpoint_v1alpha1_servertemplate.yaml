@@ -16,3 +16,5 @@ spec:
     memory: 4Gi
   env:
     CS2_SERVER_HIBERNATE: "0"
+  # required (GSLT from the token pool) or disabled (LAN operation without GSLT); default --steam-token
+  steamToken: required

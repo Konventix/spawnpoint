@@ -153,6 +153,7 @@ echo "--- controller (./cmd, run locally), log: $LOG"
   --verify-memory=64Mi \
   --verify-timeout=5m \
   --fleet-fake-server \
+  --steam-token=disabled \
   --service-ip-timeout=60s \
   --metrics-bind-address=0 \
   --health-probe-bind-address=0 \

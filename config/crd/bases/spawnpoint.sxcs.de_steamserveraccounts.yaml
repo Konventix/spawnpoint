@@ -26,6 +26,10 @@ spec:
     - jsonPath: .status.assignedTo
       name: Assigned To
       type: string
+    - jsonPath: .status.steamId
+      name: Steam ID
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date

@@ -21,9 +21,11 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"math"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,9 +52,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/tokenclaim"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
@@ -110,7 +115,8 @@ func main() {
 			roleVersionWatcher+" (one version check, spec §6.4), "+
 			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3), "+
 			controller.RoleRCONInit+" (RCON password init container of a game server pod, spec §9), "+
-			controller.RoleSidecar+" (Agones SDK sidecar of a game server pod, spec §9) or "+
+			controller.RoleSidecar+" (Agones SDK sidecar of a game server pod, spec §9), "+
+			controller.RoleTokenClaim+" (GSLT init container of a game server pod, spec §9) or "+
 			controller.RoleFakeCS2+" (fake game server for kind and tests).")
 	flag.StringVar(&namespace, "namespace", controller.DefaultNamespace,
 		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
@@ -201,6 +207,40 @@ func main() {
 		"API: OIDC issuer (Authentik application) whose discovery document and JWKS validate bearer tokens.")
 	flag.StringVar(&apiOpts.Audience, "oidc-audience", "",
 		"API: value the aud claim of a token must contain (client id of the Authentik provider for Spawnpoint).")
+	flag.StringVar(&apiOpts.InternalBindAddress, "internal-bind-address", ":8082",
+		"API: listen address of the internal endpoints (token claim, spec §7). Empty disables them.")
+	flag.StringVar(&apiOpts.InternalAudience, "internal-audience", api.DefaultInternalAudience,
+		"API: audience the projected ServiceAccount tokens of the internal endpoints must carry.")
+	flag.StringVar(&apiOpts.GameServerServiceAccount, "gameserver-service-account", api.DefaultGameServerSA,
+		"API: ServiceAccount of the game server pods in --namespace (Agones' SDK ServiceAccount).")
+	var poolCfg controller.TokenPoolConfig
+	var steamKeyFile, steamURL, steamToken string
+	var steamAppID, poolMin, poolReserve, poolMax int
+	flag.StringVar(&steamKeyFile, "steam-api-key-file", "",
+		"Controller: file with the Steam Web API key (Secret spawnpoint-steam, key STEAM_API_KEY). Default: $"+steamKeyEnv+
+			". Without a key the token pool does not run.")
+	flag.StringVar(&steamURL, "steam-api-url", steam.DefaultBaseURL,
+		"Controller: Steam Web API base URL (tests and kind only).")
+	flag.IntVar(&steamAppID, "steam-app-id", controller.DefaultSteamAppID,
+		"Controller: Steam app of the game server accounts.")
+	flag.StringVar(&steamToken, "steam-token", string(spawnpointv1alpha1.SteamTokenRequired),
+		"Controller: steamToken policy (required|disabled) of templates without their own (spec §5.1).")
+	flag.IntVar(&poolMin, "steam-pool-min", 0, "Controller: minimum size of the token pool.")
+	flag.IntVar(&poolReserve, "steam-pool-reserve", controller.DefaultPoolReserve,
+		"Controller: accounts kept on top of the maximum number of concurrent servers.")
+	flag.IntVar(&poolMax, "steam-pool-max", controller.DefaultPoolMax,
+		"Controller: maximum size of the token pool (at most 1000).")
+	flag.DurationVar(&poolCfg.ShrinkDelay, "steam-pool-shrink-delay", controller.DefaultPoolShrinkDelay,
+		"Controller: how long an account stays above the pool's target before it is deleted.")
+	flag.DurationVar(&poolCfg.SyncInterval, "steam-sync-interval", controller.DefaultSteamSyncInterval,
+		"Controller: how often every account is compared with the Steam Web API (GetAccountList).")
+	flag.StringVar(&fleetCfg.InternalAPIURL, "internal-api-url", controller.DefaultInternalAPIURL,
+		"Controller and token-claim: base URL of the api role's internal endpoints.")
+	var internalTokenFile, steamTokenFile string
+	flag.StringVar(&internalTokenFile, "internal-token-file", controller.InternalTokenFile,
+		"token-claim: the projected ServiceAccount token (audience spawnpoint-internal).")
+	flag.StringVar(&steamTokenFile, "steam-token-file", "",
+		"token-claim (default "+controller.SteamTokenFile+") and fake game server: file with the GSLT.")
 	var webhookCfg notify.Config
 	var webhookSecretFile string
 	flag.StringVar(&webhookCfg.URL, "webhook-url", "",
@@ -230,9 +270,17 @@ func main() {
 		fakeOpts.Password = os.Getenv(verifier.PasswordEnv)
 		fakeOpts.PasswordFile = passwordFile
 		fakeOpts.AppID = appID
+		fakeOpts.SteamTokenFile = steamTokenFile
 		os.Exit(runFakeCS2(fakeOpts))
 	case controller.RoleRCONInit:
 		os.Exit(runRCONInit(cmp.Or(passwordFile, controller.RCONPasswordFile)))
+	case controller.RoleTokenClaim:
+		os.Exit(runTokenClaim(tokenclaim.Options{
+			APIURL:                  fleetCfg.InternalAPIURL,
+			ServiceAccountTokenFile: internalTokenFile,
+			GameServer:              os.Getenv(controller.GameServerNameEnv),
+			TokenFile:               cmp.Or(steamTokenFile, controller.SteamTokenFile),
+		}))
 	case controller.RoleSidecar:
 		sidecarOpts.RCONAddress = verifierOpts.Address
 		sidecarOpts.PasswordFile = cmp.Or(passwordFile, controller.RCONPasswordFile)
@@ -272,6 +320,7 @@ func main() {
 	fleetCfg.CS2Image = buildCfg.CS2Image
 	fleetCfg.SpawnpointImage = buildCfg.SpawnpointImage
 	fleetCfg.MaxReplicas = int32(min(fleetMaxReplicas, math.MaxInt32)) //nolint:gosec // bounded above
+	fleetCfg.SteamToken = spawnpointv1alpha1.SteamTokenPolicy(steamToken)
 	if err := fleetCfg.Validate(); err != nil {
 		setupLog.Error(err, "Invalid fleet configuration")
 		os.Exit(2)
@@ -281,6 +330,33 @@ func main() {
 			setupLog.Error(err, "Invalid --webhook-secret-file")
 			os.Exit(2)
 		}
+	}
+	poolCfg.AppID = int32(min(max(steamAppID, 0), math.MaxInt32))                   //nolint:gosec // bounded
+	poolCfg.Min = int32(min(max(poolMin, -1), controller.MaxSteamAccounts+1))       //nolint:gosec // bounded
+	poolCfg.Reserve = int32(min(max(poolReserve, -1), controller.MaxSteamAccounts)) //nolint:gosec // bounded
+	poolCfg.Max = int32(min(max(poolMax, 0), controller.MaxSteamAccounts+1))        //nolint:gosec // bounded
+	poolCfg.FleetMaxReplicas = fleetCfg.MaxReplicas
+	poolCfg.SteamToken = fleetCfg.SteamToken
+	if err := poolCfg.Validate(); err != nil {
+		setupLog.Error(err, "Invalid token pool configuration")
+		os.Exit(2)
+	}
+	steamKey, err := loadSteamKey(steamKeyFile)
+	if err != nil {
+		setupLog.Error(err, "Invalid --steam-api-key-file")
+		os.Exit(2)
+	}
+	var steamClient *steam.Client
+	if steamKey != "" {
+		if steamClient, err = steam.New(steam.Config{BaseURL: steamURL, Key: steamKey}); err != nil {
+			setupLog.Error(err, "Invalid Steam Web API configuration")
+			os.Exit(2)
+		}
+		setupLog.Info("Steam token pool enabled", "steamApiUrl", steamURL, "appId", poolCfg.AppID,
+			"min", poolCfg.Min, "reserve", poolCfg.Reserve, "max", poolCfg.Max, "defaultSteamToken", fleetCfg.SteamToken)
+	} else {
+		setupLog.Info("Steam token pool disabled (no Steam Web API key); servers with steamToken required wait for a token",
+			"defaultSteamToken", fleetCfg.SteamToken)
 	}
 	notifier, err := notify.New(webhookCfg)
 	if err != nil {
@@ -424,6 +500,23 @@ func main() {
 		setupLog.Error(err, "Failed to register lease metrics")
 		os.Exit(1)
 	}
+	if steamClient != nil {
+		if err := (&controller.SteamServerAccountReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Scheme:    mgr.GetScheme(),
+			Recorder:  mgr.GetEventRecorder("steamserveraccount-controller"),
+			Steam:     steamClient,
+			Config:    poolCfg,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "steamserveraccount")
+			os.Exit(1)
+		}
+	}
+	if err := controller.RegisterSteamAccountMetrics(mgr.GetClient(), namespace); err != nil {
+		setupLog.Error(err, "Failed to register Steam account metrics")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -445,7 +538,39 @@ func main() {
 const (
 	roleController     = "controller"
 	roleVersionWatcher = "version-watcher"
+	// steamKeyEnv holds the Steam Web API key if --steam-api-key-file is not set.
+	steamKeyEnv = "STEAM_API_KEY"
 )
+
+// loadSteamKey reads the Steam Web API key from file, or from $STEAM_API_KEY without a file. The
+// key is never logged.
+func loadSteamKey(file string) (string, error) {
+	if file == "" {
+		return strings.TrimSpace(os.Getenv(steamKeyEnv)), nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(b))
+	if key == "" {
+		return "", fmt.Errorf("%s is empty", file)
+	}
+	return key, nil
+}
+
+// runTokenClaim claims the pod's GSLT (spec §9) and returns the process exit code. It retries
+// until it gets a token or the container is stopped; the token is never logged.
+func runTokenClaim(o tokenclaim.Options) int {
+	log := ctrl.Log.WithName("token-claim")
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	if err := tokenclaim.Run(ctrl.LoggerInto(ctx, log), o); err != nil {
+		log.Error(err, "Token claim stopped")
+		return 1
+	}
+	return 0
+}
 
 // runVersionWatcher runs one version check (spec §6.4) and returns the process exit code.
 func runVersionWatcher(o versionwatch.Options) int {

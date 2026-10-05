@@ -1,9 +1,14 @@
+# The token pool creates and deletes SteamServerAccounts itself (spec §6.5); this sample only shows
+# the shape. An account created by hand is taken over like the pool's own: the controller creates
+# its Steam game server account with this memo and writes the token to Secret <name>-token.
 apiVersion: spawnpoint.sxcs.de/v1alpha1
 kind: SteamServerAccount
 metadata:
   labels:
     app.kubernetes.io/name: spawnpoint
     app.kubernetes.io/managed-by: kustomize
-  name: steamserveraccount-sample
+    spawnpoint.sxcs.de/app-id: "730"
+  name: gslt-730-0001
 spec:
-  # TODO(user): Add fields here
+  appId: 730
+  memo: spawnpoint/cs2/gslt-730-0001

@@ -33,6 +33,18 @@ const (
 	BuildPolicyManual BuildPolicy = "manual"
 )
 
+// SteamTokenPolicy decides whether the servers of a template need a Steam game server login token
+// (GSLT) from the token pool (spec §5.1, §9).
+// +kubebuilder:validation:Enum=required;disabled
+type SteamTokenPolicy string
+
+const (
+	// SteamTokenRequired adds the token-claim init container: no server starts without a GSLT.
+	SteamTokenRequired SteamTokenPolicy = "required"
+	// SteamTokenDisabled starts servers without a GSLT (LAN operation, Steam outage).
+	SteamTokenDisabled SteamTokenPolicy = "disabled"
+)
+
 // Condition types set on a ServerTemplate.
 const (
 	// ServerTemplateConditionReady is True when the Fleet matches the template and the active build.
@@ -130,6 +142,12 @@ type ServerTemplateSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(k, self[k].size() <= 4096)",message="env values must be at most 4096 characters"
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
+
+	// steamToken decides whether every server claims a GSLT from the token pool before it starts
+	// ("required") or starts without one ("disabled", LAN operation). Empty means the controller's
+	// default (flag --steam-token).
+	// +optional
+	SteamToken SteamTokenPolicy `json:"steamToken,omitempty"`
 }
 
 // ServerTemplateStatus defines the observed state of ServerTemplate.
