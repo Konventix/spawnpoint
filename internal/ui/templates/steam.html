@@ -1,0 +1,31 @@
+{{define "content"}}{{$now := .S.Now}}
+<h1>Steam pool</h1>
+<p class="hint">SteamServerAccounts (GSLT pool, spec §6.5). Tokens live only in their Secrets and are never shown here.</p>
+<ul class="counts inline">
+  {{- range .S.AccountPhases}}
+  <li><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span><span class="c">{{.Count}}</span></li>
+  {{- end}}
+</ul>
+{{- if not .S.Accounts}}
+<p class="empty">No accounts: the token pool is off (no Steam Web API key) or every template runs with steamToken disabled.</p>
+{{- else}}
+<div class="table-wrap">
+<table class="rows">
+  <thead><tr><th>Account</th><th>App</th><th>Phase</th><th>Assigned to</th><th>Assigned</th><th>Token</th><th>Last checked</th></tr></thead>
+  <tbody>
+  {{- range .S.Accounts}}
+  <tr>
+    <td data-label="Account" class="mono">{{.Name}}</td>
+    <td data-label="App">{{.AppID}}</td>
+    <td data-label="Phase"><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span></td>
+    <td data-label="Assigned to" class="mono">{{if .AssignedTo}}{{.AssignedTo}}{{else}}–{{end}}</td>
+    <td data-label="Assigned">{{if .AssignedAt}}<span class="rel" data-ts="{{unix .AssignedAt}}" title="{{ts .AssignedAt}}">{{rel $now .AssignedAt}}</span>{{else}}–{{end}}</td>
+    <td data-label="Token">{{if .TokenReady}}{{.TokenReady}}{{else}}–{{end}}</td>
+    <td data-label="Last checked">{{if .LastCheckedAt}}<span class="rel" data-ts="{{unix .LastCheckedAt}}" title="{{ts .LastCheckedAt}}">{{rel $now .LastCheckedAt}}</span>{{else}}–{{end}}</td>
+  </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{- end}}
+{{end}}

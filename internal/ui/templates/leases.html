@@ -1,0 +1,36 @@
+{{define "content"}}{{$now := .S.Now}}
+<h1>Leases</h1>
+<nav class="chips" aria-label="Filter by phase">
+  {{- range .FilterCounts}}
+  <a href="/leases{{if .Value}}?phase={{.Value}}{{end}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}} <span class="c">{{.Count}}</span></a>
+  {{- end}}
+</nav>
+{{- if not .Leases}}
+<p class="empty">No leases{{if .Filter}} in {{.Filter}}{{end}}.</p>
+{{- else}}
+<div class="table-wrap">
+<table class="rows">
+  <thead><tr><th>ID</th><th>Phase</th><th>Template</th><th>Endpoint</th><th>Labels</th><th>Allocated</th><th>Expires</th><th>Notified</th></tr></thead>
+  <tbody>
+  {{- range .Leases}}
+  <tr id="{{.Name}}"{{if .Terminal}} class="ended"{{end}}>
+    <td data-label="ID" class="mono">{{.Name}}{{if .GameServer}}<br><span class="sub">{{.GameServer}}</span>{{end}}</td>
+    <td data-label="Phase"><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span>{{if .Reason}}<br><span class="sub">{{.Reason}}</span>{{end}}</td>
+    <td data-label="Template">{{.Template}}{{if .Build}}<br><span class="sub mono">{{.Build}}</span>{{end}}</td>
+    <td data-label="Endpoint" class="mono">{{if .Endpoint}}{{.Endpoint}}{{if .TVEndpoint}}<br><span class="sub">TV {{.TVEndpoint}}</span>{{end}}{{else}}–{{end}}</td>
+    <td data-label="Labels">{{range .Labels}}<span class="label">{{.Key}}={{.Value}}</span> {{else}}–{{end}}</td>
+    <td data-label="Allocated">{{if .AllocatedAt}}<time datetime="{{iso .AllocatedAt}}">{{ts .AllocatedAt}}</time>{{else}}–{{end}}</td>
+    <td data-label="Expires">
+      {{- if .ExpiresAt}}<time datetime="{{iso .ExpiresAt}}">{{ts .ExpiresAt}}</time>
+      {{- if not .Terminal}}<br><span class="rel countdown" data-ts="{{unix .ExpiresAt}}">{{rel $now .ExpiresAt}}</span>{{end}}
+      {{- else}}–{{end}}
+      {{- if .FinishedAt}}<br><span class="sub">ended <span class="rel" data-ts="{{unix .FinishedAt}}">{{rel $now .FinishedAt}}</span></span>{{end}}
+    </td>
+    <td data-label="Notified">{{if .NotifiedPhase}}<span class="tag {{if eq .NotifiedPhase .Phase}}good{{else}}warn{{end}}">{{.NotifiedPhase}}</span>{{else}}–{{end}}</td>
+  </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{- end}}
+{{end}}

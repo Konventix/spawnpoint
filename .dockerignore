@@ -17,3 +17,5 @@
 !api/openapi/spawnpoint.yaml
 !api/openapi/internal.yaml
 !internal/controller/assets/**
+!internal/ui/templates/**
+!internal/ui/static/**

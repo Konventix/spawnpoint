@@ -48,6 +48,8 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="{./api/...,./cmd/...,./internal/controller/...}" output:crd:artifacts:config=config/crd/bases
 	# The api role has its own RBAC markers (internal/api/rbac.go) and its own Role (spec §7).
 	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-api paths="./internal/api/..." output:rbac:artifacts:config=config/rbac/api
+	# The ui role (read-only status page) has its own markers (internal/ui/rbac.go) and Role too.
+	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-ui paths="./internal/ui/..." output:rbac:artifacts:config=config/rbac/ui
 	@$(MAKE) --no-print-directory chart-sync
 
 # The Helm chart carries copies of the generated CRDs and RBAC rules (charts/spawnpoint/files/), so
@@ -60,6 +62,7 @@ chart-sync: ## Copy the generated CRDs and RBAC rules into the Helm chart (part 
 	cp config/crd/bases/*.yaml $(CHART_DIR)/files/crds/
 	cp config/rbac/role.yaml $(CHART_DIR)/files/rbac/controller-role.yaml
 	cp config/rbac/api/role.yaml $(CHART_DIR)/files/rbac/api-role.yaml
+	cp config/rbac/ui/role.yaml $(CHART_DIR)/files/rbac/ui-role.yaml
 
 # Kubernetes version of the RKE2 cluster, for kubeconform's schemas.
 CHART_KUBE_VERSION ?= 1.35.0
@@ -87,6 +90,10 @@ kind-deploy: manifests kind ## Install the Helm chart into kind (local image, fa
 .PHONY: kind-undeploy
 kind-undeploy: ## Uninstall the Helm release and the dev helpers of make kind-deploy from kind (CRDs stay).
 	KUBECTL=$(KUBECTL) HELM=$(HELM) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-deploy.sh undeploy
+
+.PHONY: kind-ui-smoke
+kind-ui-smoke: kind ## Check the status UI of the release from make kind-deploy: pages, summary JSON, security headers, read-only, NetworkPolicy, no Secret values.
+	KUBECTL=$(KUBECTL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-ui-smoke.sh
 
 .PHONY: generate
 generate: controller-gen generate-api ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

@@ -1,0 +1,56 @@
+{{define "content"}}{{$now := .S.Now}}
+<h1>Builds</h1>
+<h2>Templates</h2>
+{{- if not .S.Templates}}
+<p class="empty">No ServerTemplate.</p>
+{{- else}}
+<div class="table-wrap">
+<table class="rows">
+  <thead><tr><th>Template</th><th>Policy</th><th>Active build</th><th>Promoted</th><th>Newest Verified</th><th>Drift</th></tr></thead>
+  <tbody>
+  {{- range .S.Templates}}
+  <tr>
+    <td data-label="Template">{{.Name}}</td>
+    <td data-label="Policy">{{.BuildPolicy}}</td>
+    <td data-label="Active build" class="mono">{{if .ActiveBuild}}{{.ActiveBuild}}{{else}}<span class="tag bad">none</span>{{end}}</td>
+    <td data-label="Promoted" class="mono">{{if .PromotedBuild}}{{.PromotedBuild}}{{else}}–{{end}}</td>
+    <td data-label="Newest Verified" class="mono">{{if .LatestVerified}}{{.LatestVerified}}{{else}}–{{end}}</td>
+    <td data-label="Drift">{{if .Drift}}<span class="tag warn">drift</span>{{else}}<span class="tag good">no</span>{{end}}</td>
+  </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{- end}}
+
+<h2>GameBuilds <span class="count">{{len .S.Builds}}</span></h2>
+{{- if not .S.Builds}}
+<p class="empty">No GameBuild yet.</p>
+{{- else}}
+<div class="table-wrap">
+<table class="rows">
+  <thead><tr><th>Name</th><th>Phase</th><th>Version</th><th>Branch</th><th>Started</th><th>Finished</th><th>Duration</th><th>Notified</th><th>Used by</th></tr></thead>
+  <tbody>
+  {{- range .S.Builds}}
+  <tr>
+    <td data-label="Name" class="mono">{{.Name}}<br><span class="sub">buildid {{.BuildID}}</span></td>
+    <td data-label="Phase"><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span>{{if .Reason}}<br><span class="sub">{{.Reason}}</span>{{end}}</td>
+    <td data-label="Version" class="mono">{{if .ReportedVersion}}{{.ReportedVersion}}{{else}}–{{end}}</td>
+    <td data-label="Branch">{{.Branch}}</td>
+    <td data-label="Started">{{if .StartedAt}}<time datetime="{{iso .StartedAt}}">{{ts .StartedAt}}</time>{{else}}–{{end}}</td>
+    <td data-label="Finished">{{if .FinishedAt}}<time datetime="{{iso .FinishedAt}}">{{ts .FinishedAt}}</time>{{else}}–{{end}}</td>
+    <td data-label="Duration">{{dur (buildDur . $now)}}</td>
+    <td data-label="Notified">{{if .NotifiedPhase}}{{.NotifiedPhase}}{{else}}–{{end}}</td>
+    <td data-label="Used by">
+      {{- range .ActiveIn}}<span class="label">active in {{.}}</span> {{end}}
+      {{- range .PromotedIn}}<span class="label">promoted in {{.}}</span> {{end}}
+      {{- if .Servers}}<span class="sub">{{.Servers}} servers</span>{{end}}
+      {{- if not (or .ActiveIn .PromotedIn .Servers)}}–{{end}}
+    </td>
+  </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{- end}}
+{{end}}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>{{.S.Health.Status.Label}} · {{.Title}} · Spawnpoint {{.Namespace}}</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/light-{{.S.Health.Status}}.svg" type="image/svg+xml">
+<script src="/static/app.js" defer></script>
+<noscript><meta http-equiv="refresh" content="{{.Refresh}}"></noscript>
+</head>
+<body data-refresh="{{.Refresh}}" data-now="{{unix .S.Now}}">
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="/">Spawnpoint <span class="ns">{{.Namespace}}</span></a>
+    <a class="light light-{{.S.Health.Status}}" href="/" title="Overall health">
+      <span class="dot" aria-hidden="true"></span>{{.S.Health.Status.Label}}
+    </a>
+  </div>
+  <nav aria-label="Pages">
+    {{- range .Nav}}
+    <a href="{{.Path}}"{{if .Active}} aria-current="page"{{end}}>{{.Title}}</a>
+    {{- end}}
+  </nav>
+</header>
+<main>
+{{- if .Err}}
+<p class="alert bad" role="alert">{{.Err}}</p>
+{{- else}}
+{{template "content" .}}
+{{- end}}
+</main>
+<footer>
+  As of <time datetime="{{iso .S.Now}}">{{ts .S.Now}}</time> ({{.TimeZone}}) · refreshes every {{.Refresh}} s ·
+  read-only · <a href="/api/ui/summary">summary JSON</a>
+</footer>
+</body>
+</html>
