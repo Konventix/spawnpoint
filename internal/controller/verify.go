@@ -185,32 +185,44 @@ func runningMessage(pod *corev1.Pod, snapshotName string) string {
 	return fmt.Sprintf("test pod %s runs on a clone of snapshot %s: %s", pod.Name, snapshotName, podSummary(pod))
 }
 
-// cloneSize is the size of the test pod's clone: the snapshot's restore size, or the golden PVC's
-// requested size if the CSI driver reports none.
+// cloneSize is the size of the test pod's clone, see snapshotCloneSize.
 func (r *GameBuildReconciler) cloneSize(ctx context.Context, snap *snapshotv1.VolumeSnapshot) (resource.Quantity, error) {
+	return snapshotCloneSize(ctx, r.APIReader, snap, r.Config.GoldenPVC)
+}
+
+// snapshotCloneSize is the size of a clone of a build snapshot: the snapshot's restore size, or the
+// golden PVC's requested size if the CSI driver reports none (spec §8: clones request at least the
+// restore size). Test pods and fleets use it.
+func snapshotCloneSize(ctx context.Context, reader client.Reader, snap *snapshotv1.VolumeSnapshot, goldenPVC string) (resource.Quantity, error) {
 	if snap.Status != nil && snap.Status.RestoreSize != nil && snap.Status.RestoreSize.Sign() > 0 {
 		return *snap.Status.RestoreSize, nil
 	}
 	pvc := &corev1.PersistentVolumeClaim{}
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: snap.Namespace, Name: r.Config.GoldenPVC}, pvc); err != nil {
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: snap.Namespace, Name: goldenPVC}, pvc); err != nil {
 		return resource.Quantity{}, fmt.Errorf("snapshot %s has no restore size and golden PVC %s is unreadable: %w",
-			snap.Name, r.Config.GoldenPVC, err)
+			snap.Name, goldenPVC, err)
 	}
 	size, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
 	if !ok {
 		return resource.Quantity{}, fmt.Errorf("snapshot %s has no restore size and golden PVC %s requests no storage",
-			snap.Name, r.Config.GoldenPVC)
+			snap.Name, goldenPVC)
 	}
 	return size, nil
 }
 
 // ensureEntryConfigMap creates the entry.sh ConfigMap or brings its content up to date.
 func (r *GameBuildReconciler) ensureEntryConfigMap(ctx context.Context, namespace string) error {
+	return ensureEntryConfigMap(ctx, r.Client, r.APIReader, namespace)
+}
+
+// ensureEntryConfigMap creates the entry.sh ConfigMap or brings its content up to date. The build
+// controller (test pods) and the template controller (fleets) both call it.
+func ensureEntryConfigMap(ctx context.Context, c client.Client, reader client.Reader, namespace string) error {
 	want := newEntryConfigMap(namespace)
 	cm := &corev1.ConfigMap{}
-	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(want), cm)
+	err := reader.Get(ctx, client.ObjectKeyFromObject(want), cm)
 	if apierrors.IsNotFound(err) {
-		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := c.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 		logf.FromContext(ctx).Info("Created ConfigMap with entry.sh", "configmap", want.Name)
@@ -223,7 +235,7 @@ func (r *GameBuildReconciler) ensureEntryConfigMap(ctx context.Context, namespac
 		return nil
 	}
 	cm.Data = want.Data
-	if err := r.Update(ctx, cm); err != nil {
+	if err := c.Update(ctx, cm); err != nil {
 		return err
 	}
 	logf.FromContext(ctx).Info("Updated ConfigMap with entry.sh", "configmap", cm.Name)

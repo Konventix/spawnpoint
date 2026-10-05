@@ -37,6 +37,9 @@ const (
 const (
 	// ServerTemplateConditionReady is True when the Fleet matches the template and the active build.
 	ServerTemplateConditionReady = "Ready"
+	// ServerTemplateConditionBuildSelected is True when status.activeBuild is the build the
+	// buildPolicy asks for (auto: newest Verified build, manual: promotedBuild).
+	ServerTemplateConditionBuildSelected = "BuildSelected"
 	// ServerTemplateConditionPoolExhausted is True when a GameServer Service got no IP from the
 	// MetalLB pool "gameserver".
 	ServerTemplateConditionPoolExhausted = "PoolExhausted"
@@ -152,7 +155,7 @@ type ServerTemplateStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// conditions represent the current state of the ServerTemplate. Known types: Ready,
-	// PoolExhausted.
+	// BuildSelected, PoolExhausted.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

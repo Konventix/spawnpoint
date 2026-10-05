@@ -25,6 +25,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
+	autoscalingv1 "agones.dev/agones/pkg/apis/autoscaling/v1"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 
 	"k8s.io/client-go/kubernetes/scheme"
@@ -65,6 +67,10 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	err = snapshotv1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
+	err = agonesv1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+	err = autoscalingv1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
 
@@ -74,6 +80,8 @@ var _ = BeforeSuite(func() {
 			filepath.Join("..", "..", "config", "crd", "bases"),
 			// VolumeSnapshot CRDs from external-snapshotter v8.6.0, see the kustomization.yaml there.
 			filepath.Join("..", "..", "config", "crd", "external", "external-snapshotter"),
+			// Agones CRDs from agones.dev/agones v1.61.0, see the kustomization.yaml there.
+			filepath.Join("..", "..", "config", "crd", "external", "agones"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}

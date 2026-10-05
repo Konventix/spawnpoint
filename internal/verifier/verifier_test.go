@@ -220,3 +220,47 @@ func TestFakeServer(t *testing.T) {
 		t.Fatalf("fake server: %v", err)
 	}
 }
+
+func TestFakeServerPasswordFileAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "steamapps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "\"AppState\"\n{\n\t\"buildid\"\t\t\"777\"\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "steamapps", "appmanifest_730.acf"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pwFile := filepath.Join(dir, "rcon_password")
+	if err := os.WriteFile(pwFile, []byte(testPassword+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := FakeServerOptions{Listen: freeAddr(t), PasswordFile: pwFile, InstallDir: dir, AppID: 730}
+	done := make(chan error, 1)
+	go func() { done <- RunFakeServer(ctx, opts) }()
+
+	var out string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := rcon.Dial(ctx, opts.Listen, testPassword, rcon.Options{})
+		if err == nil {
+			out, err = c.Exec(ctx, "status")
+			_ = c.Close()
+		}
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fake server not answering: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(out, "de_dust2") || !strings.Contains(out, "1.0.0.777") {
+		t.Fatalf("status = %q", out)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("fake server: %v", err)
+	}
+}

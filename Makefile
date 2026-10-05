@@ -78,7 +78,7 @@ export KUBECONFIG = $(KIND_KUBECONFIG)
 
 .PHONY: kind-up
 kind-up: kind ## Create the local kind cluster with Agones and snapshot support (idempotent).
-	KIND=$(KIND) KUBECTL=$(KUBECTL) HELM=$(HELM) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-up.sh
+	KIND=$(KIND) KUBECTL=$(KUBECTL) HELM=$(HELM) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-up.sh
 
 .PHONY: kind-smoke
 kind-smoke: ## Check snapshot clone + Agones GameServer on the kind cluster.
@@ -87,6 +87,10 @@ kind-smoke: ## Check snapshot clone + Agones GameServer on the kind cluster.
 .PHONY: kind-build-smoke
 kind-build-smoke: manifests kind ## Run the controller locally against kind and take a fake GameBuild from Pending to Verified.
 	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-build-smoke.sh
+
+.PHONY: kind-template-smoke
+kind-template-smoke: manifests kind ## Run the controller locally against kind: Verified build -> Fleet -> GameServer Ready with MetalLB IP -> next build rolls the Fleet.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-template-smoke.sh
 
 .PHONY: kind-down
 kind-down: kind ## Delete the local kind cluster.

@@ -1,0 +1,14 @@
+# Agones CRDs (agones.dev/v1 Fleet, GameServer, GameServerSet and autoscaling.agones.dev/v1
+# FleetAutoscaler), copied unchanged from the rendered install manifest of the Go module
+# agones.dev/agones@v1.61.0, file install/yaml/install.yaml (same version as go.mod, hack/kind-up.sh
+# and the RKE2 cluster). Used by the envtest suite in internal/controller. Not part of the Spawnpoint
+# deployment: Agones installs these CRDs. Refresh after bumping the module by splitting the
+# CustomResourceDefinition documents fleets, gameservers, gameserversets and fleetautoscalers out of
+#   "$(go list -m -f '{{.Dir}}' agones.dev/agones)"/install/yaml/install.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - agones.dev_fleets.yaml
+  - agones.dev_gameservers.yaml
+  - agones.dev_gameserversets.yaml
+  - autoscaling.agones.dev_fleetautoscalers.yaml

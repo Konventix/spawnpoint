@@ -4,6 +4,8 @@
 #   - Agones 1.61.0, game servers in namespace cs2, allocator and ping disabled
 #   - VolumeSnapshot CRDs + snapshot-controller and csi-driver-host-path as a stand-in for ceph-csi-rbd,
 #     exposed under the same class names the cluster uses (ceph-rbd, ceph-rbd-retain, csi-rbd-snap)
+#   - MetalLB 0.16.1 (L2) with an address pool "gameserver" from the kind docker network, so the
+#     per-GameServer LoadBalancer Services get IPs (autoAssign off: only Services naming the pool)
 #   - an untainted worker for system workloads (like rke2-agent-1..5) and a worker labelled and
 #     tainted like rke2-agent-gs-1 (sxcs.de/workload=gameserver)
 #
@@ -24,6 +26,12 @@ AGONES_VERSION="${AGONES_VERSION:-1.61.0}"
 SNAPSHOTTER_VERSION="${SNAPSHOTTER_VERSION:-v8.6.0}"
 HOSTPATH_VERSION="${HOSTPATH_VERSION:-v1.18.0}"
 GAMESERVER_NAMESPACE="${GAMESERVER_NAMESPACE:-cs2}"
+# Same MetalLB version as the RKE2 cluster. The pool has the cluster's name; its range comes from
+# the kind docker network unless METALLB_RANGE is set ("first-last").
+METALLB_VERSION="${METALLB_VERSION:-v0.16.1}"
+METALLB_POOL="${METALLB_POOL:-gameserver}"
+METALLB_RANGE="${METALLB_RANGE:-}"
+DOCKER="${CONTAINER_TOOL:-docker}"
 # CI only: with docker:dind the kind API server runs inside the dind service, not on localhost.
 # Set to the service's hostname ("docker") to bind 0.0.0.0, add it to the API server cert and
 # point the kubeconfig at it.
@@ -146,5 +154,50 @@ k create namespace "$GAMESERVER_NAMESPACE" --dry-run=client -o yaml | k apply -f
   --set agones.ping.install=false \
   --set agones.allocator.install=false \
   --wait --timeout 10m
+
+echo "--- MetalLB $METALLB_VERSION, address pool $METALLB_POOL"
+k apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
+# Like rke2-agent-gs-1, the tainted gameserver node announces the Service IPs of its pods
+# (externalTrafficPolicy: Local), so the speaker must run there.
+if [ -z "$(k -n metallb-system get daemonset speaker -o jsonpath='{.spec.template.spec.tolerations[?(@.key=="sxcs.de/workload")].key}')" ]; then
+  k -n metallb-system patch daemonset speaker --type json -p \
+    '[{"op":"add","path":"/spec/template/spec/tolerations/-","value":{"key":"sxcs.de/workload","operator":"Equal","value":"gameserver","effect":"NoSchedule"}}]'
+fi
+k -n metallb-system rollout status deploy/controller --timeout=180s
+k -n metallb-system rollout status daemonset/speaker --timeout=180s
+if [ -z "$METALLB_RANGE" ]; then
+  # The upper end of the kind docker network's IPv4 subnet (kind creates a /16).
+  subnet="$("$DOCKER" network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -F '.' | head -n1)"
+  case "$subnet" in
+    */16 | */12 | */8) ;;
+    *) echo "unexpected kind network '$subnet', set METALLB_RANGE" >&2; exit 1 ;;
+  esac
+  base="$(echo "$subnet" | cut -d. -f1-2)"
+  METALLB_RANGE="${base}.255.200-${base}.255.250"
+fi
+# The webhook of the freshly started controller may need a moment.
+for i in $(seq 1 30); do
+  if k apply -f - <<EOF
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: ${METALLB_POOL}
+  namespace: metallb-system
+spec:
+  addresses: ["${METALLB_RANGE}"]
+  autoAssign: false
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: ${METALLB_POOL}
+  namespace: metallb-system
+spec:
+  ipAddressPools: ["${METALLB_POOL}"]
+EOF
+  then break; fi
+  [ "$i" -lt 30 ] || exit 1
+  sleep 2
+done
 
 echo "kind cluster '$KIND_CLUSTER' ready (context $CTX)"
