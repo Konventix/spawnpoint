@@ -254,6 +254,48 @@ DELETE /v1/leases/lease-d74377905d39a64b
   afterwards), so a `404` for a lease you never released is not an error.
 - Afterwards `GET` briefly shows the old phase, then `Released`, then `404`.
 
+### 4.6 TMT2 match handling (MatchHandler)
+
+TMT2's own contract is its `backend/swagger.json` (you get it separately); these are the points
+where it meets Spawnpoint. Field names below are from `IMatchCreateDto`.
+
+**Where TMT2 runs.** Namespace `cs2`, deployed from `kubernetes/fleet-workloads` `apps/tmt2/`:
+`http://tmt2.cs2.svc.cluster.local:8080` from inside the cluster, `https://tmt.cloud.sxcs.de`
+(internal ingress, 10/8 only) for people. Auth is a TMT2 access token as `Authorization: Bearer`
+(TMT2 keeps its tokens in `storage/access_tokens.json`). Konventix needs its own admin token; it
+should live in OpenBAO under Konventix's subtree (proposal `kv/rke2/prod/workloads/konventix/tmt2`,
+field `token`) — to be created by the operator.
+
+**Creating the match** (`POST /api/matches`):
+
+| TMT2 field | Value |
+|-|-|
+| `gameServer` | `{ip: endpoint.host, port: endpoint.port, rconPassword: <credentials.rconPassword>}` from the Ready lease (section 4.3). Always pass the server explicitly; do **not** use TMT2's own server pool (`/api/gameservers`) — Spawnpoint owns the servers. |
+| `matchEndAction` | **`NONE`**. Not `QUIT_SERVER`: an exiting server process looks like a crash to Agones, the lease would fail with `GameServerLost` (`lease.failed`) instead of being released cleanly. `KICK_ALL` is harmless but unnecessary, the release replaces the server anyway. |
+| `tmtLogAddress` | Leave unset: TMT2's cluster-wide `TMT_LOG_ADDRESS` (`http://tmt2.cs2.svc.cluster.local:8080`) is what the game server pods can reach. |
+| `webhookUrl` / `webhookHeaders` | Konventix's endpoint for TMT2 events (separate from Spawnpoint's webhooks), with a header secret of your choice so you can authenticate TMT2. |
+| `passthrough` | The Spawnpoint lease id (and/or your match id), so every TMT2 event can be mapped back to the lease without a lookup. |
+| `mode` | `SINGLE` for tournament matches. |
+| `teamA`, `teamB`, `mapPool`, `electionSteps` | From Competition; no Spawnpoint involvement. |
+
+**Events → lease actions:**
+
+| Event | Action |
+|-|-|
+| TMT2 `MATCH_END` | `DELETE /v1/leases/{id}` (section 4.5). |
+| TMT2 `MATCH_STOP` (match stopped/aborted in TMT2) | Same: release the lease. |
+| Spawnpoint `lease.expired` or `lease.failed` while the TMT2 match runs | The server is gone. Stop the TMT2 match, then decide in Competition (new lease + new TMT2 match, possibly from TMT2's round backups via `/api/matches/{id}/server/round_backups`). |
+| Match runs longer than planned (overtime, technical pause) | Renew the lease before `expiresAt` (section 5); a simple rule is "renew to `now + 1 h` whenever less than 30 min remain while the match is live". |
+
+**Order of operations.** Lease `Ready` → credentials → create TMT2 match. Never create the TMT2
+match before the lease is Ready: the address and RCON password only exist then. On every exit path
+(end, stop, abort, error in Konventix) release the lease; an unreleased lease blocks a server
+until its TTL runs out.
+
+**Network.** Today `cs2` has no NetworkPolicies. When they come (Spawnpoint spec §12), they will
+allow `konventix` → TMT2 (`:8080`) and TMT2 → `konventix` (your TMT2 webhook); tell the operator
+the webhook Service/port so it can be listed.
+
 ## 5. TTL and renew
 
 - The TTL is the **total** lifetime counted from `allocatedAt`: `expiresAt = allocatedAt +
@@ -414,5 +456,7 @@ Still open:
   only read via `credentials`; there is no request field for it).
 - Which labels Konventix sets (beyond `konventix.match-id`) and the Idempotency-Key format
   (proposal: `konventix-match-<match id>`).
+- The TMT2 admin token for Konventix (OpenBAO path, created by the operator) and the URL of
+  Konventix's TMT2 webhook endpoint (section 4.6).
 - Template names and TTLs per match type. Proposal: one template `cs2-competitive` with
   `defaultTTLSeconds` 7200 and `maxTTLSeconds` 21600 (spec §5.1).
