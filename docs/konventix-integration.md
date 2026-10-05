@@ -295,6 +295,19 @@ OpenBAO: `kv/rke2/prod/workloads/konventix/tmt2` and `.../konventix/tmt2-dev`, f
 | Spawnpoint `lease.expired` or `lease.failed` while the TMT2 match runs | The server is gone. Stop the TMT2 match, then decide in Competition (new lease + new TMT2 match, possibly from TMT2's round backups via `/api/matches/{id}/server/round_backups`). |
 | Match runs longer than planned (overtime, technical pause) | Renew the lease before `expiresAt` (section 5); a simple rule is "renew to `now + 1 h` whenever less than 30 min remain while the match is live". |
 
+**Match chat (lobby).** Chat comes from TMT2, not from Spawnpoint: TMT2 parses the server log of
+every match and posts a `CHAT` event to the match's `webhookUrl` (`ChatEvent` in TMT2's
+`swagger.json`): `message`, `timestamp`, `matchId`, `matchPassthrough`, `player` (`steamId64`,
+`name`; `null` for console/RCON lines), `isTeamChat`, `playerTeam`, `teamString`. To post from the
+lobby into the game, call TMT2 `POST /api/matches/{id}/server/rcon` with `["say <text>"]` (players
+see TMT2's `[TMT]` prefix).
+
+- Team chat (`isTeamChat: true`) is for that team only; never show it to the other team.
+- A lobby message sent via `say` comes back as a `CHAT` event with `player: null`; filter or mark
+  it, so it does not appear twice.
+- Every chat line is one webhook POST: answer fast, process asynchronously, authenticate TMT2 with
+  the header secret set in `webhookHeaders`.
+
 **Order of operations.** Lease `Ready` → credentials → create TMT2 match. Never create the TMT2
 match before the lease is Ready: the address and RCON password only exist then. On every exit path
 (end, stop, abort, error in Konventix) release the lease; an unreleased lease blocks a server
