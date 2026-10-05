@@ -188,8 +188,9 @@ func generatedRules(t *testing.T, file string) []rbacv1.PolicyRule {
 		t.Fatal(err)
 	}
 	// controller-gen writes one document per scope (ClusterRole and/or Role); take the rules of all.
-	var rules []rbacv1.PolicyRule
-	for _, doc := range regexp.MustCompile(`(?m)^---\s*$`).Split(string(data), -1) {
+	docs := regexp.MustCompile(`(?m)^---\s*$`).Split(string(data), -1)
+	rules := make([]rbacv1.PolicyRule, 0, len(docs))
+	for _, doc := range docs {
 		var role rbacv1.ClusterRole // Role and ClusterRole share the rules field.
 		if err := utilyaml.Unmarshal([]byte(doc), &role); err != nil {
 			t.Fatalf("decode %s: %v", file, err)
