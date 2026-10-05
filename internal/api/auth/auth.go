@@ -92,7 +92,9 @@ type Principal struct {
 	Subject string
 	// ClientID is the client_id or azp claim, falling back to sub. Used for the audit log.
 	ClientID string
-	scopes   map[string]bool
+	// ExpiresAt is the exp claim. Long-lived responses (the SSE stream) end there.
+	ExpiresAt time.Time
+	scopes    map[string]bool
 }
 
 // HasScope reports whether the token grants scope.
@@ -376,7 +378,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	}, v.cfg.Leeway); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-	p := &Principal{Subject: std.Subject, scopes: map[string]bool{}}
+	p := &Principal{Subject: std.Subject, ExpiresAt: std.Expiry.Time(), scopes: map[string]bool{}}
 	for _, s := range extra.Scope {
 		p.scopes[s] = true
 	}

@@ -632,7 +632,7 @@ Festlegungen Events:
 * Signatur: HMAC-SHA256 über den rohen Body, hex in Kleinbuchstaben. 2xx gilt als Bestätigung. Alles andere, Timeout (10 s) oder Verbindungsfehler: Retry mit exponentiellem Backoff (1 s, verdoppelnd, höchstens 5 min Abstand), begrenzt durch `--webhook-give-up` (Default 1 h ab dem Phasenwechsel, Vertrag 0.2.1; danach gibt Spawnpoint das Event auf, siehe 6.1).
 * Zustellung mindestens einmal, aber nur für die aktuelle Phase: Wechselt eine Ressource weiter, bevor ein älteres Event bestätigt wurde, entfällt das ältere. Keine Reihenfolge über Ressourcen hinweg.
 * Envelope: `id`, `type`, `occurredAt`, genau eines von `lease` oder `build`, `labels` (nur bei Lease-Events, die Labels des Leases).
-* SSE: Format `id: <Event-ID>`, `event: <Typ>`, `data: <Event als JSON>`, alle 15 s ein Kommentar `: keepalive`. Best effort ohne Replay, `Last-Event-ID` wird ignoriert, jede API-Replica sendet unabhängig.
+* SSE: Format `id: <Event-ID>`, `event: <Typ>`, `data: <Event als JSON>`, alle 15 s ein Kommentar `: keepalive`. Best effort ohne Replay, `Last-Event-ID` wird ignoriert, jede API-Replica sendet unabhängig. Ein Stream endet, wenn das Token, mit dem er geöffnet wurde, abläuft (`exp`); der Client verbindet sich mit einem frischen Token neu. Pro Replica höchstens `--api-max-event-streams` (Default 100) offene Streams, darüber 503 mit `Retry-After`.
 * OpenAPI 3.0 kennt keine `webhooks`. Der Webhook ist in `info.description` und als Erweiterung `x-webhooks` beschrieben.
 
 Payload (Beispiel):

@@ -27,9 +27,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
 )
+
+// DefaultMaxStreams is the default of Server.MaxStreams (--api-max-event-streams).
+const DefaultMaxStreams = 100
 
 // subscriberBuffer is how many events a slow SSE client may lag behind before events are dropped
 // for it (best effort, spec §7).
@@ -40,6 +44,29 @@ const subscriberBuffer = 64
 type Hub struct {
 	mu   sync.Mutex
 	subs map[chan notify.Event]struct{}
+}
+
+// TrySubscribe registers a stream unless max streams are open already (ok false).
+func (h *Hub) TrySubscribe(maxStreams int) (events <-chan notify.Event, cancel func(), ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.subs) >= maxStreams {
+		return nil, nil, false
+	}
+	ch := make(chan notify.Event, subscriberBuffer)
+	h.subs[ch] = struct{}{}
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.subs, ch)
+		h.mu.Unlock()
+	}, true
+}
+
+// Streams returns the number of open streams.
+func (h *Hub) Streams() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
 }
 
 // NewHub returns an empty hub.
@@ -125,25 +152,52 @@ func (h *Hub) Watch(ctx context.Context, c cache.Cache) error {
 	return err
 }
 
-// StreamEvents answers GET /v1/events with an SSE stream.
+// StreamEvents answers GET /v1/events with an SSE stream. At most MaxStreams streams are open per
+// replica (503 with Retry-After beyond), and a stream ends when the token it was opened with
+// expires; the client reconnects with a fresh token (spec §7).
 func (s *Server) StreamEvents(ctx context.Context, _ gen.StreamEventsRequestObject) (gen.StreamEventsResponseObject, error) {
 	keepAlive := s.KeepAlive
 	if keepAlive <= 0 {
 		keepAlive = DefaultKeepAlive
 	}
-	return &eventStream{ctx: ctx, hub: s.Events, keepAlive: keepAlive}, nil
+	maxStreams := s.MaxStreams
+	if maxStreams <= 0 {
+		maxStreams = DefaultMaxStreams
+	}
+	events, cancel, ok := s.Events.TrySubscribe(maxStreams)
+	if !ok {
+		s.Log.Info("Event stream rejected, too many open streams", "max", maxStreams, "client", clientID(ctx))
+		return unavailable(ctx, fmt.Sprintf("too many open event streams (%d), retry later", maxStreams)), nil
+	}
+	var until time.Duration
+	if p := auth.PrincipalFrom(ctx); p != nil && !p.ExpiresAt.IsZero() {
+		until = max(p.ExpiresAt.Sub(s.now()), 0)
+	} else {
+		until = -1
+	}
+	return &eventStream{ctx: ctx, events: events, cancel: cancel, keepAlive: keepAlive, until: until}, nil
 }
 
-// eventStream writes the SSE stream until the client goes away or the server shuts down.
+// eventStream writes the SSE stream until the client goes away, the server shuts down or the
+// token expires.
 type eventStream struct {
 	ctx       context.Context
-	hub       *Hub
+	events    <-chan notify.Event
+	cancel    func()
 	keepAlive time.Duration
+	// until is how long the stream may stay open (token expiry); negative means unlimited.
+	until time.Duration
 }
 
 func (e *eventStream) VisitStreamEventsResponse(w http.ResponseWriter) error {
-	events, cancel := e.hub.Subscribe()
-	defer cancel()
+	events := e.events
+	defer e.cancel()
+	var expired <-chan time.Time
+	if e.until >= 0 {
+		timer := time.NewTimer(e.until)
+		defer timer.Stop()
+		expired = timer.C
+	}
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -157,6 +211,9 @@ func (e *eventStream) VisitStreamEventsResponse(w http.ResponseWriter) error {
 	for {
 		select {
 		case <-e.ctx.Done():
+			return nil
+		case <-expired:
+			// The token expired: end the stream, the client reconnects with a fresh one.
 			return nil
 		case <-ticker.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {

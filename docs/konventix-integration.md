@@ -189,7 +189,9 @@ Location: /v1/leases/lease-d74377905d39a64b
 Wait for the `lease.ready` webhook (section 6); it corresponds to the GameOps event
 `ServerAssigned`. Fallbacks: poll `GET /v1/leases/{id}` (every few seconds; allocation typically
 takes seconds when a server is ready, longer if one has to start) or watch the SSE stream
-`GET /v1/events` (best effort, no replay; not a replacement for webhooks).
+`GET /v1/events` (best effort, no replay; not a replacement for webhooks; the stream ends when your
+access token expires, reconnect with a fresh one; `503` with `Retry-After` when the replica has no
+free stream slot).
 
 ```json
 {

@@ -617,6 +617,10 @@ paths:
         happen while no stream is connected (or while the API replica restarts) are not sent
         later. Each API replica emits events independently. Use webhooks for reliable delivery and
         the GET endpoints to resynchronize state.
+
+        The stream ends when the access token it was opened with expires (`exp`); reconnect with a
+        fresh token. Each API replica serves a limited number of open streams; when they are all
+        in use it answers `503` with `Retry-After`.
       responses:
         '200':
           description: The event stream. The connection stays open.

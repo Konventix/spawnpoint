@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -1037,5 +1038,74 @@ func TestRequestBodyLimit(t *testing.T) {
 	resp := h.do(http.MethodPost, "/v1/leases", nil, withKey("body-limit-below"), withRawBody(below), withChunked())
 	if resp.code == http.StatusRequestEntityTooLarge {
 		t.Fatalf("a body below the limit was rejected: %s", resp.body)
+	}
+}
+
+// openStream opens GET /v1/events with tok and returns the response (status checked by the caller).
+func openStream(t *testing.T, h *harness, ctx context.Context, tok string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, h.http.URL+"/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+// TestEventStreamEndsAtTokenExpiry: the stream closes when the token it was opened with expires.
+func TestEventStreamEndsAtTokenExpiry(t *testing.T) {
+	h := newHarness(t, func(s *Server) { s.KeepAlive = 100 * time.Millisecond })
+	tok, err := issuer.Token(oidctest.TokenOptions{Scope: "spawnpoint:leases", TTL: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	resp := openStream(t, h, t.Context(), tok)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if d := time.Since(start); d < time.Second {
+			t.Fatalf("stream ended after %s, before the token expired", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream outlived its token")
+	}
+}
+
+// TestEventStreamCap: beyond MaxStreams open streams the replica answers 503 with Retry-After;
+// a closed stream frees its slot.
+func TestEventStreamCap(t *testing.T) {
+	h := newHarness(t, func(s *Server) { s.MaxStreams = 1; s.KeepAlive = 100 * time.Millisecond })
+	tok, _ := issuer.Token(oidctest.TokenOptions{Scope: "spawnpoint:leases"})
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	first := openStream(t, h, ctx1, tok)
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first stream: %d", first.StatusCode)
+	}
+	resp := h.do(http.MethodGet, "/v1/events", nil, withScopes("spawnpoint:leases"))
+	h.expect(resp, http.StatusServiceUnavailable, "about:blank")
+	if resp.header.Get("Retry-After") == "" {
+		t.Fatal("no Retry-After")
+	}
+	cancel1()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.server.Events.Streams() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the closed stream keeps its slot")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	second := openStream(t, h, t.Context(), tok)
+	if second.StatusCode != http.StatusOK {
+		t.Fatalf("stream after the first closed: %d", second.StatusCode)
 	}
 }
