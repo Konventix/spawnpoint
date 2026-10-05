@@ -98,6 +98,52 @@ func TestWebhookReferencesEventSchema(t *testing.T) {
 	}
 }
 
+// TestSecurity checks that every operation of the public API states its authorization explicitly:
+// the health probes are public, everything else requires exactly one scope of the Authentik
+// OAuth2 scheme. There is no global default, so a new operation without security fails here.
+func TestSecurity(t *testing.T) {
+	doc := load(t, Spawnpoint)
+	if len(doc.Security) != 0 {
+		t.Errorf("global security must be empty, every operation declares its own")
+	}
+	scheme := doc.Components.SecuritySchemes["authentik"]
+	if scheme == nil || scheme.Value.Type != "oauth2" || scheme.Value.Flows == nil ||
+		scheme.Value.Flows.ClientCredentials == nil {
+		t.Fatal("components.securitySchemes.authentik must be an oauth2 clientCredentials scheme")
+	}
+	if len(doc.Components.SecuritySchemes) != 1 {
+		t.Errorf("only the authentik security scheme is expected, got %d", len(doc.Components.SecuritySchemes))
+	}
+	scopes := scheme.Value.Flows.ClientCredentials.Scopes
+	public := map[string]bool{"getHealthz": true, "getReadyz": true}
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			name := method + " " + path
+			if op.Security == nil {
+				t.Errorf("%s: security must be declared on the operation", name)
+				continue
+			}
+			reqs := *op.Security
+			if public[op.OperationID] {
+				if len(reqs) != 0 {
+					t.Errorf("%s: health endpoints must have security: []", name)
+				}
+				continue
+			}
+			if len(reqs) != 1 || len(reqs[0]) != 1 || len(reqs[0]["authentik"]) != 1 {
+				t.Errorf("%s: want exactly one authentik scope, got %v", name, reqs)
+				continue
+			}
+			if scope := reqs[0]["authentik"][0]; scopes[scope] == "" {
+				t.Errorf("%s: scope %q is not defined in the authentik scheme", name, scope)
+			}
+			if op.Responses.Value("403") == nil {
+				t.Errorf("%s: secured operation must document 403 (insufficient-scope)", name)
+			}
+		}
+	}
+}
+
 // TestInvalidExampleIsRejected guards against example validation being silently disabled.
 func TestInvalidExampleIsRejected(t *testing.T) {
 	const head = "openapi: 3.0.3\ninfo: {title: t, version: \"1\"}\npaths: {}\ncomponents:\n"

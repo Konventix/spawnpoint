@@ -374,23 +374,27 @@ Weitere Rollen des Spawnpoint-Binaries für den Test-Pod: `--role=build-verifier
 
 ## 7\. REST-API
 
-Basis: `/v1`, JSON, Fehler als `application/problem+json` (RFC 9457, `type` als stabile URI `https://spawnpoint.sxcs.de/problems/<name>` oder `about:blank`). Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik), außer `/healthz` und `/readyz`. Vertrag: `api/openapi/spawnpoint.yaml` (OpenAPI 3.0.3), intern `api/openapi/internal.yaml`.
+Basis: `/v1`, JSON, Fehler als `application/problem+json` (RFC 9457, `type` als stabile URI `https://spawnpoint.sxcs.de/problems/<name>` oder `about:blank`). Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik) mit Scopes, außer `/healthz` und `/readyz`. Vertrag: `api/openapi/spawnpoint.yaml` (OpenAPI 3.0.3, Version 0.2.0, Git-Tag `api-v0.2.0`), intern `api/openapi/internal.yaml`. Leitfaden für die Konventix-Seite: `docs/konventix-integration.md`.
 
-|Methode|Pfad|Zweck|
-|-|-|-|
-|GET|`/v1/templates`|Templates auflisten|
-|GET|`/v1/templates/{name}`|Template mit aktivem Build und freien Servern|
-|POST|`/v1/leases`|Lease anfordern. Header `Idempotency-Key` Pflicht. Antwort 202, Wiederholung 200|
-|GET|`/v1/leases/{id}`|Phase, Endpoint, Ablaufzeit|
-|GET|`/v1/leases/{id}/credentials`|RCON- und Server-Passwort (auditiert, nur in `Ready`, sonst 409)|
-|POST|`/v1/leases/{id}/renew`|TTL verlängern, Body `{"ttlSeconds": n}`, Antwort 200|
-|DELETE|`/v1/leases/{id}`|Freigeben, idempotent: 202 (läuft), 204 (existiert nicht)|
-|GET|`/v1/capacity`|Ready- und vergebene Server pro Template|
-|GET|`/v1/builds`|Builds und ihre Phasen|
-|POST|`/v1/builds/{name}/promote`|Build manuell aktivieren (bei `buildPolicy: manual`), Body `{"template": "<name>"}`, Antwort 202|
-|GET|`/v1/events`|Server-Sent Events|
-|GET|`/healthz`, `/readyz`|Betrieb, ohne Auth|
-|GET|`/metrics`|Prometheus, nicht Teil des OpenAPI-Vertrags|
+Erreichbarkeit: nur clusterintern unter `http://spawnpoint-api.cs2.svc.cluster.local` (Service im Namespace `cs2`, kein Ingress). Konventix läuft im selben Cluster im Namespace `konventix`. Für die Client-Entwicklung ist in der OpenAPI-Datei zusätzlich ein lokaler Prism-Mock (`http://localhost:4010`) als Server eingetragen.
+
+|Methode|Pfad|Zweck|Scope|
+|-|-|-|-|
+|GET|`/v1/templates`|Templates auflisten|`spawnpoint:leases`|
+|GET|`/v1/templates/{name}`|Template mit aktivem Build und freien Servern|`spawnpoint:leases`|
+|POST|`/v1/leases`|Lease anfordern. Header `Idempotency-Key` Pflicht. Antwort 202, Wiederholung 200|`spawnpoint:leases`|
+|GET|`/v1/leases`|Leases auflisten (Resync), Filter `label` und `phase`, optional paginiert|`spawnpoint:leases`|
+|GET|`/v1/leases/{id}`|Phase, Endpoint, Ablaufzeit|`spawnpoint:leases`|
+|GET|`/v1/leases/{id}/credentials`|RCON- und Server-Passwort (auditiert, nur in `Ready`, sonst 409)|`spawnpoint:credentials`|
+|POST|`/v1/leases/{id}/renew`|TTL verlängern, Body `{"ttlSeconds": n}`, Antwort 200|`spawnpoint:leases`|
+|DELETE|`/v1/leases/{id}`|Freigeben, idempotent: 202 (läuft), 204 (existiert nicht)|`spawnpoint:leases`|
+|GET|`/v1/capacity`|Ready- und vergebene Server pro Template|`spawnpoint:leases`|
+|GET|`/v1/builds`|Builds und ihre Phasen|`spawnpoint:leases`|
+|GET|`/v1/builds/{name}`|Ein Build, 404 wenn unbekannt|`spawnpoint:leases`|
+|POST|`/v1/builds/{name}/promote`|Build manuell aktivieren (bei `buildPolicy: manual`), Body `{"template": "<name>"}`, Antwort 202|`spawnpoint:builds`|
+|GET|`/v1/events`|Server-Sent Events|`spawnpoint:leases`|
+|GET|`/healthz`, `/readyz`|Betrieb, ohne Auth|–|
+|GET|`/metrics`|Prometheus, nicht Teil des OpenAPI-Vertrags|–|
 
 Später: `POST /v1/reservations` (Kapazität vorab). `placement` ist im Lease-Request bereits als optionales, reserviertes Objekt vorhanden. Es muss fehlen oder leer sein, sonst 422 (`placement-unsupported`), damit kein Client ein ignoriertes Placement für wirksam hält.
 
@@ -398,12 +402,20 @@ Festlegungen der API:
 
 * **Lease-ID:** `lease-` plus die ersten 8 Byte von SHA-256 über den `Idempotency-Key` (UTF-8), hex. Muster `^lease-[0-9a-f]{16}$`. Key: 1 bis 255 druckbare ASCII-Zeichen ohne Leerzeichen.
 * **Idempotenz:** Die API speichert am Lease einen Hash des normalisierten Requests (Annotation `spawnpoint.sxcs.de/request-hash`, über `template`, `ttlSeconds`, `allocationDeadlineSeconds`, `labels`, `placement`). Neuer Key: 202 mit `Location`. Gleicher Key, gleicher Request: 200 mit dem aktuellen Lease, gleich in welcher Phase. Gleicher Key, anderer Request: 422 (`idempotency-key-mismatch`). Renew ändert den gespeicherten Hash nicht. Lease wird gerade freigegeben: 409 (`lease-releasing`). Nach abgeschlossener Freigabe existiert das Lease nicht mehr, derselbe Key erzeugt dann ein neues Lease mit derselben ID. Keys müssen deshalb pro Anforderung eindeutig sein.
-* **Lease-Request:** `template` Pflicht. `ttlSeconds` optional (Default `defaultTTLSeconds` des Templates, mindestens 60, über `maxTTLSeconds` 422 `ttl-exceeds-max`). `allocationDeadlineSeconds` optional (Default 300, höchstens 3600). Unbekanntes Template 422 (`unknown-template`). Label-Präfixe `spawnpoint.sxcs.de/` und `agones.dev/` sind reserviert, 422 (`reserved-label`). Syntaxfehler 400, Schemaverletzungen im Body 422 (`validation`).
+* **Lease-Request:** `template` Pflicht. `ttlSeconds` optional (Default `defaultTTLSeconds` des Templates, mindestens 60, über `maxTTLSeconds` 422 `ttl-exceeds-max`). `allocationDeadlineSeconds` optional (Default 300, höchstens 3600). Unbekanntes Template 422 (`unknown-template`). Label-Präfixe `spawnpoint.sxcs.de/`, `agones.dev/`, `kubernetes.io/` und `k8s.io/` (auch Subdomains, wie in 5.2) sind reserviert, 422 (`reserved-label`). Syntaxfehler 400, Schemaverletzungen im Body 422 (`validation`).
 * **Renew:** setzt die Gesamt-TTL ab `allocatedAt` (`expiresAt = allocatedAt + ttlSeconds`). Über `maxTTLSeconds` wird abgelehnt (422 `ttl-exceeds-max`), nicht gekappt. Kleiner als die aktuelle TTL: 422 (`ttl-decrease`), Renew verkürzt nie. Lease in `Released`, `Expired`, `Failed` oder in Freigabe: 409 (`lease-terminal`).
 * **Release:** 202 ohne Body, wenn das Lease existiert (jede Phase, auch bei bereits laufender Freigabe). Aus `Pending`, `Allocating` oder `Ready` endet es in `Released` mit Event `lease.released`. Bei `Expired` oder `Failed` wird nur der Datensatz entfernt, ohne weiteres Event. 204, wenn kein Lease existiert. `GET` liefert danach kurz noch die alte Phase, dann `Released`, nach dem Aufräumen 404.
 * **Credentials:** `rconPassword`, `serverPassword` (leerer String, wenn der Server keins hat). `Cache-Control: no-store`. Audit-Log mit Client-ID, Lease und Zeitpunkt, nie mit den Werten.
 * **Promote:** Body `{"template": "<name>"}`, weil es pro Spiel mehrere Templates geben kann. Build nicht `Verified`: 409 (`build-not-verified`). Template nicht `manual`: 409 (`template-not-manual`). Unbekanntes Template oder anderes Spiel: 422 (`unknown-template`, `game-mismatch`). Jeder `Verified`-Build ist erlaubt, auch ein älterer (Rollback). Erneutes Promote des aktiven Builds ist ein No-op. Antwort 202 mit dem Template; `activeBuild` wechselt, sobald der Template-Reconciler die Vorgabe übernommen hat.
-* **Fehlercodes allgemein:** 401 ungültiges oder fehlendes Token, 403 gültiges Token, aber Client nicht zugelassen, 503 mit `Retry-After`, wenn die Kubernetes-API nicht erreichbar ist. Kein Rate-Limit, daher kein 429.
+* **Liste (`GET /v1/leases`):** Zweck ist der Resync von Konventix nach Ausfällen oder verpassten Webhooks. Liefert alle noch existierenden Leases (auch terminale Phasen), sortiert nach ID, als `{"items": [Lease], "continue": "..."}`. Filter `label`: Label-Selektor in Kubernetes-Syntax, beschränkt auf Gleichheit (`key=value` bzw. `key==value`, kommagetrennt, UND-verknüpft, z. B. `konventix.match-id=4711`); andere Operatoren oder Syntaxfehler 400 (`invalid-label-selector`). Filter `phase`: wiederholbar, ODER-verknüpft. Paginierung optional wie bei Kubernetes-Listen: ohne `limit` alles in einer Antwort; mit `limit` (1 bis 500) höchstens so viele Einträge und, falls weitere existieren, ein opakes `continue`-Token für die nächste Seite (mit denselben Filtern). Seiten einer Liste gehören zum selben konsistenten Stand. Abgelaufenes Token 410 (`continue-expired`, Liste neu beginnen), kaputtes Token 400 (`invalid-continue`).
+* **Build (`GET /v1/builds/{name}`):** ein `Build` wie in der Liste, 404 wenn unbekannt.
+* **Autorisierung:** Authentik ist der einzige Aussteller. Spawnpoint prüft das JWT lokal: Signatur gegen die JWKS aus dem Discovery-Dokument von Authentik (`<issuer>/.well-known/openid-configuration`, gecacht, bei unbekannter `kid` neu geladen), `iss`, `aud`, `exp`, `nbf`. Authentik ruft Spawnpoint nie auf. `aud` muss die Client-ID des Authentik-OAuth2-Providers für Spawnpoint enthalten (in Spawnpoint konfigurierbar). Scopes stehen im Claim `scope` (durch Leerzeichen getrennt):
+  * `spawnpoint:leases`: Templates, Kapazität und Builds lesen; Leases anlegen, lesen, auflisten, verlängern, freigeben; SSE.
+  * `spawnpoint:credentials`: `GET /v1/leases/{id}/credentials`.
+  * `spawnpoint:builds`: `POST /v1/builds/{name}/promote`.
+
+  Konventix bekommt `spawnpoint:leases` und `spawnpoint:credentials`, `spawnpoint:builds` nur Betreiber-Clients. In OpenAPI als `oauth2`-Schema `authentik` (Flow `clientCredentials`, `tokenUrl` als Platzhalter für `https://<authentik>/application/o/token/`) mit `security` an jeder Operation.
+* **Fehlercodes allgemein:** 401 ungültiges oder fehlendes Token, 403 gültiges Token ohne den nötigen Scope (`insufficient-scope`, `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`), 503 mit `Retry-After`, wenn die Kubernetes-API nicht erreichbar ist. Kein Rate-Limit, daher kein 429.
 
 ### Interne Endpunkte (nur aus dem Cluster)
 
@@ -444,12 +456,12 @@ Typen: `lease.ready`, `lease.failed`, `lease.expired`, `lease.released`, `build.
 
 Zustellung:
 
-* Webhook an eine konfigurierte Konventix-URL, Header `X-Spawnpoint-Event-Id` (für Deduplizierung) und `X-Spawnpoint-Signature: sha256=<HMAC des Bodys>`. Retry mit Backoff. Der Zustellzustand steht im CR-Status (`status.notifiedPhase`, siehe 6.1). Die Event-ID wird deterministisch aus Ressourcenname und Phase gebildet, damit Wiederholungen dedupliziert werden können.
+* Webhook an eine konfigurierte Konventix-URL, Header `X-Spawnpoint-Event-Id` (für Deduplizierung) und `X-Spawnpoint-Signature: sha256=<HMAC des Bodys>`. Retry mit Backoff. Der Zustellzustand steht im CR-Status (`status.notifiedPhase`, siehe 6.1). Die Event-ID wird deterministisch aus Ressourcenname, UID und Phase gebildet, damit Wiederholungen dedupliziert werden können.
 * SSE unter `/v1/events` für Dashboards und Debugging.
 
 Festlegungen Events:
 
-* Event-ID: `evt-` plus die ersten 8 Byte von SHA-256 über `<Ressourcenname>/<Phase>` (z. B. `lease-d74377905d39a64b/Ready`), hex. `occurredAt` ist der Zeitpunkt des Phasenwechsels, Wiederholungen sind also bytegleich.
+* Event-ID: `evt-` plus die ersten 8 Byte von SHA-256 über `<Ressourcenname>/<UID>/<Phase>`, hex. UID ist `metadata.uid` der Ressource. Beispiel: `lease-d74377905d39a64b/3f1c2a9e-7b4d-4e8a-9c61-2d5f0b8e4a17/Ready` ergibt `evt-4d626fb99c8e25d5`. Die UID ist nötig, weil ein nach vollständiger Freigabe wiederverwendeter Idempotency-Key denselben Lease-Namen ergibt; ohne UID hätte das neue Lease dieselben Event-IDs und Konventix würde seine Events als Duplikate verwerfen. `occurredAt` ist der Zeitpunkt des Phasenwechsels, Wiederholungen sind also bytegleich.
 * Signatur: HMAC-SHA256 über den rohen Body, hex in Kleinbuchstaben. 2xx gilt als Bestätigung. Alles andere, Timeout (10 s) oder Verbindungsfehler: Retry mit exponentiellem Backoff ohne festes Limit.
 * Zustellung mindestens einmal, aber nur für die aktuelle Phase: Wechselt eine Ressource weiter, bevor ein älteres Event bestätigt wurde, entfällt das ältere. Keine Reihenfolge über Ressourcen hinweg.
 * Envelope: `id`, `type`, `occurredAt`, genau eines von `lease` oder `build`, `labels` (nur bei Lease-Events, die Labels des Leases).
@@ -460,7 +472,7 @@ Payload (Beispiel):
 
 ```json
 {
-  "id": "evt-1f59c7fe6ba598dc",
+  "id": "evt-4d626fb99c8e25d5",
   "type": "lease.ready",
   "occurredAt": "2026-10-04T18:00:03Z",
   "lease": "lease-d74377905d39a64b",
@@ -529,7 +541,9 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 ## 11\. Integration mit Konventix
 
 * Interface `ServerProvider` in GameOps: `acquire(spec): Lease`, `release(lease)`, `status(lease)`. Reservierung später als optionale zweite Fähigkeit (damit ein Pelican-Treiber das Basis-Interface weiter erfüllt).
-* `SpawnpointDriver`: PHP-Client aus der OpenAPI-Spec generiert, Contract-Tests gegen die Spec.
+* `SpawnpointDriver`: PHP-Client aus der OpenAPI-Spec generiert (Tag `api-v0.2.0`), Contract-Tests gegen die Spec, Entwicklung gegen einen Prism-Mock. Leitfaden: `docs/konventix-integration.md`.
+* Konventix ruft `http://spawnpoint-api.cs2.svc.cluster.local` mit einem Authentik-Token mit den Scopes `spawnpoint:leases` und `spawnpoint:credentials` auf (Abschnitt 7).
+* Resync nach Ausfall: `GET /v1/leases?label=konventix.match-id=<id>` (oder ohne Filter) gegen den eigenen Stand abgleichen.
 * Idempotency-Key = Konventix-`match\_id`.
 * `lease.ready` entspricht dem GameOps-Event `ServerAssigned`.
 * Ablauf: `acquire` → `lease.ready` → Credentials holen → `MatchHandler` legt Match in TMT2 an (`gameServer.ip/port/rconPassword`, `tmtLogAddress` aus Sicht des Pods) → bei `MATCH\_END` von TMT2 `release`.
@@ -538,12 +552,12 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 
 ## 12\. Sicherheit
 
-* API nur mit gültigem OIDC-Token (Authentik, Client-Credentials für Konventix).
-* Webhooks HMAC-signiert, Secret in Vault.
+* API nur mit gültigem OIDC-Token (Authentik als einziger Aussteller, Client-Credentials für Konventix), lokal per gecachter JWKS geprüft. Autorisierung über Scopes `spawnpoint:leases`, `spawnpoint:credentials`, `spawnpoint:builds` (Abschnitt 7); fehlender Scope 403 `insufficient-scope`.
+* Webhooks HMAC-signiert, Secret in OpenBAO (Pfad mit Konventix abzustimmen).
 * Credentials nur über `/credentials`, jeder Abruf wird geloggt.
 * Steam-Web-API-Key nur in Vault und nur im Controller. Pods sehen ausschließlich ihr eigenes GSLT.
 * Eigenes Steam-Konto des Vereins, nicht persönlich: nicht eingeschränkt, Telefonnummer hinterlegt, CS2 in der Bibliothek. Wird ein Server-Account gebannt, kann der Spielzugang des Kontos eingeschränkt werden, deshalb die Trennung vom persönlichen Konto.
-* NetworkPolicies (im Namespace `cs2` gibt es derzeit keine; TMT2 läuft im selben Namespace): TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Ingress auf die Spawnpoint-API nur aus dem Konventix-Netz.
+* NetworkPolicies (im Namespace `cs2` gibt es derzeit keine; TMT2 läuft im selben Namespace): TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Zugriff auf die Spawnpoint-API (nur `Service`, kein Ingress) nur aus dem Namespace `konventix`.
 * RBAC des Controllers minimal (eigene CRDs, Agones-Ressourcen, Jobs, VolumeSnapshots, PVCs und Secrets im eigenen Namespace).
 * Agentic Coding: Agent arbeitet gegen kind oder einen Dev-Namespace mit eng begrenztem kubeconfig, nie gegen den produktiven Cluster.
 
@@ -660,6 +674,10 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~Steam-Web-API-Key~~ (05.10.2026): Der Key, den Konventix bereits nutzt, wird wiederverwendet: OpenBAO `rke2/prod/workloads/konventix/social`, Feld `STEAM\_API\_KEY`. Spawnpoint braucht dafür ein eigenes ExternalSecret und eine Leseberechtigung auf diesen Pfad (M8). Die Game-Server-Accounts entstehen damit unter dem Steam-Konto, dem dieser Key gehört; die Anforderungen aus Abschnitt 12 (nicht eingeschränkt, CS2 in der Bibliothek, Bann-Risiko) gelten für dieses Konto.
 * ~~Aufräumen im Cluster~~ (05.10.2026): Secret `allocator-client.default` im Namespace `cs2` wird gelöscht (vom Betreiber).
 * ~~Image-Pinning~~ (05.10.2026): `joedwards32/cs2` wird per Digest gepinnt, Ausgangspunkt ist der Digest, den der Prototyp-Fleet ausführt.
+* ~~Event-IDs bei wiederverwendetem Idempotency-Key~~ (05.10.2026): `metadata.uid` geht in den Hash ein (`<Ressourcenname>/<UID>/<Phase>`, Abschnitt 7). Wiederverwendung des Keys nach vollständiger Freigabe bleibt erlaubt; gleicher Key mit anderem Body bleibt 422 (`idempotency-key-mismatch`).
+* ~~Fehlende Lese-Endpunkte~~ (05.10.2026): `GET /v1/leases` (Filter `label`, `phase`, optionale Paginierung mit `limit`/`continue`) und `GET /v1/builds/{name}` (Abschnitt 7, API-Vertrag 0.2.0).
+* ~~Autorisierung~~ (05.10.2026): Scopes im Authentik-JWT, `spawnpoint:leases`, `spawnpoint:credentials`, `spawnpoint:builds`, fehlender Scope 403 `insufficient-scope` (Abschnitt 7 und 12). Authentik ist einziger Aussteller, Spawnpoint prüft lokal per JWKS.
+* ~~API-Erreichbarkeit~~ (05.10.2026): `http://spawnpoint-api.cs2.svc.cluster.local`, nur clusterintern; im OpenAPI-Vertrag zusätzlich ein lokaler Prism-Mock als Server.
 
 Offen:
 
@@ -669,8 +687,6 @@ Offen:
 4. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
 5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
 6. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Klären, ob ein Login mit dem Vereinskonto Delta-Updates ermöglicht (spart Download und Platz), oder dauerhaft Vollinstallation (rund 9 min) nutzen.
-7. **Event-IDs bei wiederverwendetem Idempotency-Key:** Wird ein Key nach vollständiger Freigabe erneut verwendet, entstehen dieselbe Lease-ID und dieselben Event-IDs, Konventix würde das neue `lease.ready` deduplizieren. Optionen: `metadata.uid` in den Hash aufnehmen oder Wiederverwendung verbieten.
-8. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
-9. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
-10. **Fehlende Lese-Endpunkte:** `GET /v1/leases` (Resync von Konventix nach Ausfall) und `GET /v1/builds/{name}`.
-11. **Autorisierung:** Reicht „jeder gültige Client“, oder Scopes für `credentials` und `promote`?
+7. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
+8. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
+9. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
