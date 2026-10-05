@@ -5,10 +5,14 @@ Pipeline overview: `.gitlab-ci.yml` (lint, lint:chart, test, build:image on ever
 
 ## The e2e job (kind in docker-in-docker)
 
-`e2e` runs `make kind-up kind-smoke` and `make test-e2e` against a kind cluster created inside a
-`docker:dind` service. It is green on the shared VM runner `vm-gitlab-runner-3-alpha` (about 15 minutes
-cold: about 7 for the cluster with Agones, snapshot controller, csi-hostpath and MetalLB, about 4 for the
-image build, about 4 for the Go suite).
+`e2e` runs `make kind-up kind-smoke`, then `make kind-deploy` (the full chart flow of
+`hack/kind-deploy.sh`: build and load the images, helm install, build -> template -> lease ->
+credentials -> release through the in-cluster Service, webhooks, status UI smoke), then
+`make kind-undeploy` and `make test-e2e` against one kind cluster created inside a `docker:dind`
+service. The release and its CRDs are removed before the kubebuilder suite, which installs its own
+CRDs and controller. It is green on the shared VM runner `vm-gitlab-runner-3-alpha` (about 21 minutes
+cold: about 7 for the cluster with Agones, snapshot controller, csi-hostpath and MetalLB, about 4 for
+the chart flow's image build and 2 for its smoke, about 8 for the Go suite).
 
 What the job needs, and why:
 
@@ -23,10 +27,15 @@ What the job needs, and why:
   daemon ("client version 1.41 is too old"). Without buildx the CLI falls back to the legacy builder,
   which loses `./cmd` because of the Dockerfile's `.dockerignore` (`**` plus `!**/*.go`), so the image
   build fails with "stat /workspace/cmd: directory not found".
+- `jq` (static binary, `JQ_VERSION`): the golang image has none and `hack/kind-deploy.sh` and
+  `hack/kind-ui-smoke.sh` parse the API's JSON with it (without it the step fails with exit 127).
+- `kubectl port-forward` needs nothing special in dind: it tunnels through the API server
+  (`https://docker:<port>`) and binds 127.0.0.1 in the job container. `kind load docker-image` talks to
+  the dind daemon through `DOCKER_HOST`.
 - kubectl and helm are downloaded for the pinned versions.
 - `needs: []`: the job does not use artifacts of `test`, so it can start right away.
 
-Run it by playing the manual job in an MR pipeline. `make kind-down` runs in `after_script`; the dind
+Run it by playing the manual job in an MR pipeline. `make kind-undeploy` and `make kind-down` run in `after_script`; the dind
 service is destroyed with the job anyway.
 
 ## Runner notes

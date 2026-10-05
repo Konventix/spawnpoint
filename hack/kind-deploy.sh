@@ -278,7 +278,9 @@ port_forward svc/fake-issuer "${ISSUER_PORT}:8080"
 port_forward svc/spawnpoint-controller-metrics "${METRICS_PORT}:8080"
 wait_for "api /readyz through the Service" 30 curl -sf "$API/readyz"
 curl -sf "$API/healthz" >/dev/null || fail "api /healthz"
-curl -sf "$API/metrics" | grep -q '^go_goroutines' || fail "api /metrics"
+# Into a file, not curl | grep -q: grep exits at the first match, curl then dies of SIGPIPE (23) and
+# pipefail fails the line, depending on timing.
+curl -sf "$API/metrics" -o "$WORK/api-metrics" && grep -q '^go_goroutines' "$WORK/api-metrics" || fail "api /metrics"
 wait_for "controller /metrics" 30 sh -c "curl -sf http://127.0.0.1:${METRICS_PORT}/metrics | grep -q '^controller_runtime_reconcile_total'"
 
 echo "--- auth"
