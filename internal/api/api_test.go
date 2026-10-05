@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,6 +272,7 @@ func TestBuilds(t *testing.T) {
 func TestPromote(t *testing.T) {
 	h := newHarness(t)
 	createBuild(t, "301", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-301", true)
 	createBuild(t, "302", spawnpointv1alpha1.GameBuildPhaseVerifying, nil)
 	createTemplate(t, "tpl-promote", manual(""))
 	createTemplate(t, "tpl-promote-auto")
@@ -304,6 +307,48 @@ func TestPromote(t *testing.T) {
 		http.StatusUnprocessableEntity, ptValidation.name)
 	h.expect(h.do(http.MethodPost, "/v1/builds/cs2-301/promote", map[string]any{}),
 		http.StatusUnprocessableEntity, ptValidation.name)
+}
+
+// TestPromoteUnpromotableBuild: a Verified build whose snapshot is missing or not ready, or that is
+// being deleted (build retention), is answered 409 build-not-verified and the template stays.
+func TestPromoteUnpromotableBuild(t *testing.T) {
+	h := newHarness(t)
+	createTemplate(t, "tpl-unpromotable", manual(""))
+	createBuild(t, "311", spawnpointv1alpha1.GameBuildPhaseVerified, nil) // no snapshot
+	createBuild(t, "312", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-312", false)
+	createBuild(t, "313", spawnpointv1alpha1.GameBuildPhaseVerified, nil)
+	createSnapshot(t, "cs2-313", true)
+	// cs2-313 is being deleted; a finalizer holds it.
+	gb := &spawnpointv1alpha1.GameBuild{}
+	key := client.ObjectKey{Namespace: testNamespace, Name: "cs2-313"}
+	if err := k8s.Get(ctx(), key, gb); err != nil {
+		t.Fatal(err)
+	}
+	gb.Finalizers = []string{"spawnpoint.sxcs.de/test"}
+	if err := k8s.Update(ctx(), gb); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := k8s.Get(ctx(), key, gb); err == nil {
+			gb.Finalizers = nil
+			_ = k8s.Update(ctx(), gb)
+		}
+	})
+	if err := k8s.Delete(ctx(), gb); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{"cs2-311", "cs2-312", "cs2-313"} {
+		resp := h.do(http.MethodPost, "/v1/builds/"+b+"/promote", map[string]any{"template": "tpl-unpromotable"})
+		h.expect(resp, http.StatusConflict, ptBuildNotVerified.name)
+	}
+	tpl := &spawnpointv1alpha1.ServerTemplate{}
+	if err := k8s.Get(ctx(), client.ObjectKey{Namespace: testNamespace, Name: "tpl-unpromotable"}, tpl); err != nil {
+		t.Fatal(err)
+	}
+	if tpl.Spec.PromotedBuild != "" {
+		t.Fatalf("promotedBuild %q", tpl.Spec.PromotedBuild)
+	}
 }
 
 // TestPromoteGameMismatch uses a fake client: the CRDs only know the game cs2 so far.
@@ -914,5 +959,153 @@ func TestEventStreamFromInformers(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no event from the informer")
+	}
+}
+
+// countingReader counts List calls.
+type countingReader struct {
+	client.Reader
+	lists atomic.Int64
+}
+
+func (r *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	r.lists.Add(1)
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// TestListLeasesBoundsKubernetesPages: limit=1 with a filter that matches nothing must not walk all
+// leases in pages of one; after maxKubePagesPerList Kubernetes pages the answer is a short (here
+// empty) page with a continue token, and following the tokens ends the list.
+func TestListLeasesBoundsKubernetesPages(t *testing.T) {
+	reader := &countingReader{Reader: k8s}
+	h := newHarness(t, func(s *Server) { s.APIReader = reader })
+	createTemplate(t, "tpl-pages")
+	n := 2*maxKubePagesPerList + 3
+	for i := range n {
+		key := fmt.Sprintf("pages-%d", i)
+		t.Cleanup(func() { deleteLeaseNow(leaseName(key)) })
+		h.expect(h.do(http.MethodPost, "/v1/leases", map[string]any{"template": "tpl-pages", "labels": map[string]string{"test": "pages"}},
+			withKey(key)), http.StatusAccepted, "")
+	}
+	query := "label=test%3Dnothing-matches&limit=1"
+	requests := 0
+	for {
+		reader.lists.Store(0)
+		resp := h.do(http.MethodGet, "/v1/leases?"+query, nil)
+		h.expect(resp, http.StatusOK, "")
+		requests++
+		if got := reader.lists.Load(); got > maxKubePagesPerList {
+			t.Fatalf("one request made %d Kubernetes list calls, want at most %d", got, maxKubePagesPerList)
+		}
+		var l gen.LeaseList
+		resp.decode(t, &l)
+		if len(l.Items) != 0 {
+			t.Fatalf("items %v", l.Items)
+		}
+		if l.Continue == nil {
+			break
+		}
+		if requests > n {
+			t.Fatal("pagination does not end")
+		}
+		query = "label=test%3Dnothing-matches&limit=1&continue=" + url.QueryEscape(*l.Continue)
+	}
+	if requests < 3 {
+		t.Fatalf("%d requests for at least %d leases in pages of one, want the list split", requests, n)
+	}
+}
+
+// TestRequestBodyLimit: bodies above 64 KiB are 413 payload-too-large before validation, with
+// and without Content-Length; a body just below the limit reaches validation.
+func TestRequestBodyLimit(t *testing.T) {
+	h := newHarness(t)
+	createTemplate(t, "tpl-body")
+	huge := `{"template":"tpl-body","labels":{"a":"` + strings.Repeat("x", maxRequestBody) + `"}}`
+	for _, chunked := range []bool{false, true} {
+		opts := []reqOpt{withRawBody(huge)}
+		if chunked {
+			opts = append(opts, withChunked())
+		}
+		key := withKey(fmt.Sprintf("body-limit-%t", chunked))
+		h.expect(h.do(http.MethodPost, "/v1/leases", nil, append(opts, key)...), http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+		h.expect(h.do(http.MethodPost, "/v1/leases/lease-0000000000000000/renew", nil, opts...),
+			http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+		h.expect(h.do(http.MethodPost, "/v1/builds/cs2-1/promote", nil, opts...),
+			http.StatusRequestEntityTooLarge, ptPayloadTooLarge.name)
+	}
+	// Below the limit: validation answers (the label value is too long for the schema).
+	below := `{"template":"tpl-body","labels":{"a":"` + strings.Repeat("x", maxRequestBody-100) + `"}}`
+	resp := h.do(http.MethodPost, "/v1/leases", nil, withKey("body-limit-below"), withRawBody(below), withChunked())
+	if resp.code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("a body below the limit was rejected: %s", resp.body)
+	}
+}
+
+// openStream opens GET /v1/events with tok and returns the response (status checked by the caller).
+func openStream(t *testing.T, h *harness, ctx context.Context, tok string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, h.http.URL+"/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+// TestEventStreamEndsAtTokenExpiry: the stream closes when the token it was opened with expires.
+func TestEventStreamEndsAtTokenExpiry(t *testing.T) {
+	h := newHarness(t, func(s *Server) { s.KeepAlive = 100 * time.Millisecond })
+	tok, err := issuer.Token(oidctest.TokenOptions{Scope: "spawnpoint:leases", TTL: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	resp := openStream(t, h, t.Context(), tok)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if d := time.Since(start); d < time.Second {
+			t.Fatalf("stream ended after %s, before the token expired", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream outlived its token")
+	}
+}
+
+// TestEventStreamCap: beyond MaxStreams open streams the replica answers 503 with Retry-After;
+// a closed stream frees its slot.
+func TestEventStreamCap(t *testing.T) {
+	h := newHarness(t, func(s *Server) { s.MaxStreams = 1; s.KeepAlive = 100 * time.Millisecond })
+	tok, _ := issuer.Token(oidctest.TokenOptions{Scope: "spawnpoint:leases"})
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	first := openStream(t, h, ctx1, tok)
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first stream: %d", first.StatusCode)
+	}
+	resp := h.do(http.MethodGet, "/v1/events", nil, withScopes("spawnpoint:leases"))
+	h.expect(resp, http.StatusServiceUnavailable, "about:blank")
+	if resp.header.Get("Retry-After") == "" {
+		t.Fatal("no Retry-After")
+	}
+	cancel1()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.server.Events.Streams() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the closed stream keeps its slot")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	second := openStream(t, h, t.Context(), tok)
+	if second.StatusCode != http.StatusOK {
+		t.Fatalf("stream after the first closed: %d", second.StatusCode)
 	}
 }

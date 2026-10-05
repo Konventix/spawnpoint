@@ -7,7 +7,7 @@ is documented separately.
 Sources of truth:
 
 - Contract: [`api/openapi/spawnpoint.yaml`](../api/openapi/spawnpoint.yaml) (OpenAPI 3.0.3,
-  version `0.2.2`). If this guide and the contract disagree, the contract wins.
+  version `0.2.3`). If this guide and the contract disagree, the contract wins.
 - Behaviour (German): [`Spawnpoint_SPEC.md`](../Spawnpoint_SPEC.md), mainly
   [§7 REST-API](../Spawnpoint_SPEC.md#7-rest-api), [§8 updates and event policy](../Spawnpoint_SPEC.md#8-speicher-und-updates-ceph),
   [§11 Konventix](../Spawnpoint_SPEC.md#11-integration-mit-konventix) and
@@ -40,9 +40,11 @@ It maps onto `ServerProvider` like this:
 **Status.** The contract is versioned and stable enough to build against; the server is
 implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
 environment (game servers in `cs2-dev`, running since 2026-10-05; Spawnpoint itself moves to its
-own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.2` of this repository
-for the contract (no schema change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
-lists the ingress base URLs, section 3) and develop against a mock (below).
+own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.3` of this repository
+for the contract (no breaking change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
+lists the ingress base URLs, section 3; 0.2.3 adds `413 payload-too-large` for request bodies above
+64 KiB and documents short list pages, unpromotable builds and the end of SSE streams) and develop
+against a mock (below).
 Breaking changes bump the contract version and get a new tag.
 
 ## 2. Client, mock and contract tests
@@ -187,7 +189,9 @@ Location: /v1/leases/lease-d74377905d39a64b
 Wait for the `lease.ready` webhook (section 6); it corresponds to the GameOps event
 `ServerAssigned`. Fallbacks: poll `GET /v1/leases/{id}` (every few seconds; allocation typically
 takes seconds when a server is ready, longer if one has to start) or watch the SSE stream
-`GET /v1/events` (best effort, no replay; not a replacement for webhooks).
+`GET /v1/events` (best effort, no replay; not a replacement for webhooks; the stream ends when your
+access token expires, reconnect with a fresh one; `503` with `Retry-After` when the replica has no
+free stream slot).
 
 ```json
 {
@@ -407,8 +411,8 @@ GET /v1/leases?phase=Allocating&phase=Ready&limit=100
 - `label` is an equality-only label selector (`k=v[,k2=v2]`, all must match); `phase` can be
   repeated. All existing leases are listed, including `Expired` and `Failed` ones.
 - Pagination is optional: without `limit` you get everything. With `limit`, pass `continue` back
-  unchanged (with the same filters) until the response has none; `410 continue-expired` means start
-  over.
+  unchanged (with the same filters) until the response has none; a page can be shorter than `limit`
+  (even empty) and still have `continue`. `410 continue-expired` means start over.
 - Reconcile both ways: a lease that is `Ready` but whose match is finished or unknown to you ->
   `DELETE` it; a match that should have a server but whose lease is `Expired`, `Failed` or missing
   -> handle as in section 6.
@@ -442,6 +446,7 @@ All errors are `application/problem+json`. Branch on `type`
 | 409 | `lease-releasing` | Same key while releasing | Retry after a few seconds |
 | 409 | `lease-terminal` | Renew of a finished lease | Stop renewing |
 | 410 | `continue-expired` | Old pagination token | Restart the list |
+| 413 | `payload-too-large` | Request body above 64 KiB | Bug, no retry |
 | 422 | `idempotency-key-mismatch` | Same key, different body | Bug (non-deterministic body or key reuse) |
 | 422 | `unknown-template` | Template name wrong | Config |
 | 422 | `ttl-exceeds-max`, `ttl-decrease` | TTL outside limits | Clamp to the template |

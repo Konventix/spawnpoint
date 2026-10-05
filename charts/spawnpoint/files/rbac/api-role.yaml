@@ -37,6 +37,12 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshots
+  verbs:
+  - get
+- apiGroups:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds

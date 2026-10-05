@@ -18,12 +18,15 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +206,94 @@ func TestUnknownKidRefetchIsRateLimited(t *testing.T) {
 	_, _ = v.Verify(context.Background(), raw)
 	if got := iss.JWKSFetches() - fetches; got != 2 {
 		t.Fatalf("JWKS fetched %d times, want 2", got)
+	}
+}
+
+// TestUnknownKidRefetchIsRateLimitedWhileTheIssuerFails: with the JWKS endpoint answering 503,
+// tokens with random kids cause at most one JWKS request per MinRefetchInterval (failed attempts
+// count), and concurrent callers do not queue behind the failing fetch.
+func TestUnknownKidRefetchIsRateLimitedWhileTheIssuerFails(t *testing.T) {
+	iss, err := oidctest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failing atomic.Bool
+	var jwksRequests atomic.Int64
+	h := iss.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jwks" {
+			jwksRequests.Add(1)
+			if failing.Load() {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	iss.URL = srv.URL
+	c := &clock{now: time.Now()}
+	v, _ := New(Config{IssuerURL: srv.URL, Audience: oidctest.DefaultAudience, Now: c.Now})
+	if err := v.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	failing.Store(true)
+	c.now = c.now.Add(time.Minute)
+	start := jwksRequests.Load()
+	verifyRandom := func() {
+		raw, err := iss.SignWithNewKey(jose.RS256, rand.Text(), oidctest.TokenOptions{IssuedAt: c.now})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := v.Verify(context.Background(), raw); !errors.Is(err, ErrInvalidToken) {
+			t.Error("unknown key accepted")
+		}
+	}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(verifyRandom)
+	}
+	wg.Wait()
+	if got := jwksRequests.Load() - start; got != 1 {
+		t.Fatalf("JWKS requested %d times for 50 unknown kids while failing, want 1", got)
+	}
+	// Still within the window: no further attempt.
+	c.now = c.now.Add(DefaultMinRefetchInterval / 2)
+	for range 10 {
+		verifyRandom()
+	}
+	if got := jwksRequests.Load() - start; got != 1 {
+		t.Fatalf("JWKS requested %d times within the window, want 1", got)
+	}
+	// After the window one more attempt.
+	c.now = c.now.Add(DefaultMinRefetchInterval)
+	for range 10 {
+		verifyRandom()
+	}
+	if got := jwksRequests.Load() - start; got != 2 {
+		t.Fatalf("JWKS requested %d times after the window, want 2", got)
+	}
+}
+
+// TestUnknownKidIsNegativelyCached: a kid still unknown after a refetch does not trigger another
+// one for UnknownKidTTL, even after MinRefetchInterval.
+func TestUnknownKidIsNegativelyCached(t *testing.T) {
+	iss, v, c := setup(t)
+	v.cfg.MinRefetchInterval = time.Second
+	c.now = c.now.Add(time.Minute)
+	fetches := iss.JWKSFetches()
+	raw, _ := iss.SignWithNewKey(jose.RS256, "gone-kid", oidctest.TokenOptions{IssuedAt: c.now})
+	_, _ = v.Verify(context.Background(), raw)
+	c.now = c.now.Add(5 * time.Second)
+	_, _ = v.Verify(context.Background(), raw)
+	if got := iss.JWKSFetches() - fetches; got != 1 {
+		t.Fatalf("JWKS fetched %d times, want 1", got)
+	}
+	c.now = c.now.Add(UnknownKidTTL)
+	_, _ = v.Verify(context.Background(), raw)
+	if got := iss.JWKSFetches() - fetches; got != 2 {
+		t.Fatalf("JWKS fetched %d times after the TTL, want 2", got)
 	}
 }
 

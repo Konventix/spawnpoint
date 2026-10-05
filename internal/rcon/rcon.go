@@ -49,12 +49,22 @@ const (
 	// MaxPacketSize bounds the size field of incoming packets. Source servers split responses at
 	// 4096 body bytes; the limit is generous so a server that does not split still fits.
 	MaxPacketSize = 64 << 10
+	// MaxResponseSize bounds the joined output of one Exec. A server that sends more is cut off:
+	// Exec fails with ErrResponseTooLarge and the client is closed.
+	MaxResponseSize = 1 << 20
 	// authFailedID is the id of an auth response that rejects the password.
 	authFailedID int32 = -1
 )
 
-// ErrAuthFailed means the server rejected the RCON password.
-var ErrAuthFailed = errors.New("rcon: authentication failed")
+var (
+	// ErrAuthFailed means the server rejected the RCON password.
+	ErrAuthFailed = errors.New("rcon: authentication failed")
+	// ErrResponseTooLarge means the output of a command exceeded MaxResponseSize.
+	ErrResponseTooLarge = fmt.Errorf("rcon: response exceeds %d bytes", MaxResponseSize)
+	// ErrBroken means an earlier Exec failed mid-stream; the connection is closed, because
+	// the position in the packet stream is unknown. Dial again.
+	ErrBroken = errors.New("rcon: connection broken by an earlier error, dial again")
+)
 
 // Packet is one RCON packet.
 type Packet struct {
@@ -135,11 +145,25 @@ func (o Options) idleTimeout() time.Duration {
 	return 300 * time.Millisecond
 }
 
-// Client is an authenticated RCON connection. It is not safe for concurrent use.
+// Client is an authenticated RCON connection. It is not safe for concurrent use. After an Exec
+// fails the client is broken (closed); every further Exec returns ErrBroken.
 type Client struct {
 	conn   net.Conn
 	opts   Options
 	nextID int32
+	broken bool
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
 }
 
 // Dial connects to addr and authenticates with password. It returns ErrAuthFailed if the server
@@ -211,8 +235,23 @@ func (c *Client) auth(ctx context.Context, password string) error {
 	}
 }
 
-// Exec runs command and returns its output, joined from all response packets.
+// Exec runs command and returns its output, joined from all response packets (at most
+// MaxResponseSize bytes). Any error leaves the client broken: it closes the connection, since a
+// half-read packet or unread rest of a response would be parsed as the next command's output.
 func (c *Client) Exec(ctx context.Context, command string) (string, error) {
+	if c.broken {
+		return "", ErrBroken
+	}
+	out, err := c.exec(ctx, command)
+	if err != nil {
+		c.broken = true
+		_ = c.conn.Close()
+		return "", err
+	}
+	return out, nil
+}
+
+func (c *Client) exec(ctx context.Context, command string) (string, error) {
 	id := c.id()
 	marker := c.id()
 	if err := c.setDeadline(ctx, c.opts.ioTimeout()); err != nil {
@@ -237,11 +276,13 @@ func (c *Client) Exec(ctx context.Context, command string) (string, error) {
 		if err := c.setDeadline(ctx, wait); err != nil {
 			return "", err
 		}
-		p, err := ReadPacket(c.conn)
+		cr := &countingReader{r: c.conn}
+		p, err := ReadPacket(cr)
 		if err != nil {
 			var ne net.Error
-			if got && !c.opts.UseMarker && errors.As(err, &ne) && ne.Timeout() && ctx.Err() == nil {
-				// No more packets: the response is complete.
+			if got && !c.opts.UseMarker && cr.n == 0 && errors.As(err, &ne) && ne.Timeout() && ctx.Err() == nil {
+				// No more packets: the response is complete. Only if not a single byte of a
+				// next packet arrived; a timeout within a packet is an error.
 				return out.String(), nil
 			}
 			return "", err
@@ -250,6 +291,9 @@ func (c *Client) Exec(ctx context.Context, command string) (string, error) {
 		case p.ID == marker:
 			return out.String(), nil
 		case p.ID == id && p.Type == TypeResponseValue:
+			if out.Len()+len(p.Body) > MaxResponseSize {
+				return "", ErrResponseTooLarge
+			}
 			out.WriteString(p.Body)
 			got = true
 		default:

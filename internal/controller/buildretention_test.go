@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -235,6 +236,23 @@ var _ = Describe("Build retention", func() {
 		Expect(snapshotExists(gb.Name)).To(BeTrue(), "foreign snapshot of the same name")
 	})
 
+	It("re-reads the templates past the cache before deleting a build", func() {
+		finished("300", spawnpointv1alpha1.GameBuildPhaseVerified, 48*time.Hour)
+		finished("200", spawnpointv1alpha1.GameBuildPhaseVerified, 48*time.Hour)
+		promoted := finished("100", spawnpointv1alpha1.GameBuildPhaseVerified, 48*time.Hour)
+		// The cache has not seen the promotion yet: it lists no templates.
+		r.Client = staleTemplates{k8sClient}
+		r.APIReader = k8sClient
+		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
+			t.Spec.BuildPolicy = spawnpointv1alpha1.BuildPolicyManual
+			t.Spec.PromotedBuild = promoted.Name
+		})
+
+		reconcileRetention()
+		Expect(exists(promoted)).To(BeTrue(), "promoted since the cache read")
+		Expect(snapshotExists(promoted.Name)).To(BeTrue(), "its snapshot stays")
+	})
+
 	It("does nothing with keep 0", func() {
 		r.Keep = 0
 		old := finished("100", spawnpointv1alpha1.GameBuildPhaseVerified, 480*time.Hour)
@@ -253,6 +271,17 @@ var _ = Describe("Build retention", func() {
 		Expect(byGame(ctx, &corev1.Pod{})).To(BeEmpty())
 	})
 })
+
+// staleTemplates is a client whose ServerTemplate lists are empty, like a cache that has not seen
+// a template change yet.
+type staleTemplates struct{ client.Client }
+
+func (c staleTemplates) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*spawnpointv1alpha1.ServerTemplateList); ok {
+		return nil
+	}
+	return c.Client.List(ctx, list, opts...)
+}
 
 // createBuildSnapshot creates a VolumeSnapshot as the GameBuild controller does: no owner
 // reference, annotation spawnpoint.sxcs.de/gamebuild naming the build (owner).

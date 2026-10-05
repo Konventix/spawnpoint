@@ -255,7 +255,9 @@ func (g *internalGate) authenticate(r *http.Request) (*podIdentity, *Problem) {
 		s.Log.V(1).Info("Rejected token", "reason", status.Error)
 		return nil, unauthorized("the token is invalid or expired", invalid)
 	}
-	if len(status.Audiences) > 0 && !slices.Contains(status.Audiences, s.Audience) {
+	// The reviewer must confirm the audience; an empty list (an authenticator that ignores
+	// spec.audiences) is not enough.
+	if !slices.Contains(status.Audiences, s.Audience) {
 		return nil, unauthorized("the token is not for audience "+s.Audience, invalid)
 	}
 	wantUser := fmt.Sprintf("system:serviceaccount:%s:%s", s.Namespace, s.ServiceAccount)

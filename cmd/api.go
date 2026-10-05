@@ -47,6 +47,8 @@ type apiOptions struct {
 	InternalBindAddress      string
 	InternalAudience         string
 	GameServerServiceAccount string
+	// MaxEventStreams caps the open SSE streams of this replica.
+	MaxEventStreams int
 }
 
 // runAPI runs the REST API (spec §7): stateless, no leader election, a cache of the Spawnpoint
@@ -99,6 +101,7 @@ func runAPI(o apiOptions) int {
 		Verifier:    verifier,
 		Events:      hub,
 		CacheSynced: synced.Load,
+		MaxStreams:  o.MaxEventStreams,
 		Log:         log,
 		Audit:       ctrl.Log.WithName("audit"),
 	}

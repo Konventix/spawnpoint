@@ -49,6 +49,7 @@ var (
 	ptBuildNotVerified       = problemType{"build-not-verified", http.StatusConflict, "Build not verified"}
 	ptTemplateNotManual      = problemType{"template-not-manual", http.StatusConflict, "Template does not use buildPolicy manual"}
 	ptContinueExpired        = problemType{"continue-expired", http.StatusGone, "Continue token expired"}
+	ptPayloadTooLarge        = problemType{"payload-too-large", http.StatusRequestEntityTooLarge, "Request body too large"}
 	ptIdempotencyKeyMismatch = problemType{"idempotency-key-mismatch", http.StatusUnprocessableEntity,
 		"Idempotency-Key reused with a different request"}
 	ptUnknownTemplate      = problemType{"unknown-template", http.StatusUnprocessableEntity, "Unknown template"}

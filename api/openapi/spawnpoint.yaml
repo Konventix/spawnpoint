@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spawnpoint API
-  version: 0.2.2
+  version: 0.2.3
   description: |
     Spawnpoint leases CS2 game servers to Konventix like a cloud provider. Clients request a server
     from a template, receive an asynchronous lease, and are notified by webhook (or SSE) once the
@@ -37,6 +37,9 @@ info:
     All errors are `application/problem+json` (RFC 9457). `type` is a stable URI that clients may
     switch on; the domain-specific types are listed on the operations that return them. Generic
     errors use `about:blank`.
+
+    Request bodies are limited to 64 KiB. A larger body is answered `413`, type
+    `.../payload-too-large`, before it is validated.
 
     ## Asynchronous model
 
@@ -165,7 +168,8 @@ paths:
           matching leases are returned in one response. With `limit` at most that many items are
           returned; if more exist the response carries an opaque `continue` token. Pass it
           unchanged (together with the same filters) to get the next page; the last page has no
-          `continue`. The pages of one list belong to the same consistent snapshot. A token is
+          `continue`. A page may hold fewer items than `limit`, even none, and still carry
+          `continue`: only a response without `continue` ends the list. The pages of one list belong to the same consistent snapshot. A token is
           only valid for a limited time (a few minutes); an expired token yields `410`, type
           `.../continue-expired`, and the client restarts the list without `continue`. A malformed
           token yields `400`, type `.../invalid-continue`.
@@ -310,6 +314,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -455,6 +461,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -545,7 +553,9 @@ paths:
         switch via `activeBuild` of `GET /v1/templates/{name}`.
 
         * The build must be `Verified`, else `409`, type `.../build-not-verified`. Any verified
-          build may be promoted, including an older one (rollback).
+          build may be promoted, including an older one (rollback). A verified build that is being
+          deleted (build retention) or whose game files snapshot is missing or not ready is not
+          promotable either: also `409`, type `.../build-not-verified`.
         * The template must have `buildPolicy: manual`, else `409`, type
           `.../template-not-manual` (with `auto` the controller always follows the newest verified
           build).
@@ -575,6 +585,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
         '503':
@@ -605,6 +617,10 @@ paths:
         happen while no stream is connected (or while the API replica restarts) are not sent
         later. Each API replica emits events independently. Use webhooks for reliable delivery and
         the GET endpoints to resynchronize state.
+
+        The stream ends when the access token it was opened with expires (`exp`); reconnect with a
+        fresh token. Each API replica serves a limited number of open streams; when they are all
+        in use it answers `503` with `Retry-After`.
       responses:
         '200':
           description: The event stream. The connection stays open.
@@ -865,6 +881,18 @@ components:
             title: Continue token expired
             status: 410
             detail: The continue token has expired; restart the list without continue.
+            instance: /v1/leases
+    PayloadTooLarge:
+      description: The request body is larger than 64 KiB. Problem type `.../payload-too-large`. Not retryable.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://spawnpoint.sxcs.de/problems/payload-too-large
+            title: Request body too large
+            status: 413
+            detail: the request body exceeds 65536 bytes
             instance: /v1/leases
     UnprocessableEntity:
       description: |

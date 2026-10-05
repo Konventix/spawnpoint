@@ -17,9 +17,11 @@ limitations under the License.
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -143,6 +145,13 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 
+	if route.Operation.RequestBody != nil && r.Body != nil {
+		if prob := limitBody(r); prob != nil {
+			_ = prob.write(rec)
+			return
+		}
+	}
+
 	if err := openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
 		Request:    r,
 		PathParams: pathParams,
@@ -157,6 +166,29 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.next.ServeHTTP(rec, r)
+}
+
+// maxRequestBody is the largest request body the API reads (spec §7); larger bodies are 413.
+const maxRequestBody = 64 << 10
+
+// limitBody reads the request body up to maxRequestBody and puts it back for validation and the
+// handler. A larger body is a 413 payload-too-large, before any validation.
+func limitBody(r *http.Request) *Problem {
+	ctx := r.Context()
+	tooLarge := problem(ctx, ptPayloadTooLarge, fmt.Sprintf("the request body exceeds %d bytes", maxRequestBody))
+	if r.ContentLength > maxRequestBody {
+		return tooLarge
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxRequestBody))
+	_ = r.Body.Close()
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return tooLarge
+		}
+		return blankProblem(ctx, http.StatusBadRequest, "reading the request body failed")
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return nil
 }
 
 // requiredScope returns the scope an operation requires and whether it requires authentication.

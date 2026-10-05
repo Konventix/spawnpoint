@@ -242,6 +242,8 @@ func main() {
 		"API: OIDC issuer (Authentik application) whose discovery document and JWKS validate bearer tokens.")
 	flag.StringVar(&apiOpts.Audience, "oidc-audience", "",
 		"API: value the aud claim of a token must contain (client id of the Authentik provider for Spawnpoint).")
+	flag.IntVar(&apiOpts.MaxEventStreams, "api-max-event-streams", api.DefaultMaxStreams,
+		"API: maximum number of open SSE streams (GET /v1/events) of this replica; more are answered 503 with Retry-After.")
 	flag.StringVar(&apiOpts.InternalBindAddress, "internal-bind-address", ":8082",
 		"API: listen address of the internal endpoints (token claim, spec §7). Empty disables them.")
 	flag.StringVar(&apiOpts.InternalAudience, "internal-audience", api.DefaultInternalAudience,
@@ -567,10 +569,11 @@ func main() {
 	}
 	if buildRetentionKeep > 0 {
 		if err := (&controller.BuildRetentionReconciler{
-			Client:   mgr.GetClient(),
-			Recorder: mgr.GetEventRecorder("buildretention-controller"),
-			Keep:     buildRetentionKeep,
-			Grace:    buildRetentionGrace,
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Recorder:  mgr.GetEventRecorder("buildretention-controller"),
+			Keep:      buildRetentionKeep,
+			Grace:     buildRetentionGrace,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "buildretention")
 			os.Exit(1)

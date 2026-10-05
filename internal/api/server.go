@@ -57,6 +57,9 @@ type Server struct {
 	CacheSynced func() bool
 	// KeepAlive is the SSE keepalive interval. 0 means DefaultKeepAlive.
 	KeepAlive time.Duration
+	// MaxStreams is the maximum number of open SSE streams of this replica (--api-max-event-streams).
+	// 0 means DefaultMaxStreams.
+	MaxStreams int
 	// Log is the request log; Audit receives one line per credentials read.
 	Log   logr.Logger
 	Audit logr.Logger

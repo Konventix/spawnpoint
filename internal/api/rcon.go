@@ -60,19 +60,10 @@ func (s *InternalServer) StoreRconPassword(ctx context.Context, req internalgen.
 	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
 		return blankProblem(ctx, http.StatusBadRequest, "gameServer is too long for the name of its RCON Secret"), nil
 	}
-	if prob := s.checkPod(ctx, id, gsName); prob != nil {
+	gs, prob := s.podGameServer(ctx, id, gsName)
+	if prob != nil {
 		audit.Info("RCON password rejected", "result", prob.Title)
 		return prob, nil
-	}
-	gs := &agonesv1.GameServer{}
-	err := s.APIReader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: gsName}, gs)
-	switch {
-	case apierrors.IsNotFound(err) || (err == nil && !gs.DeletionTimestamp.IsZero()):
-		audit.Info("RCON password rejected", "result", "game server not found")
-		return blankProblem(ctx, http.StatusNotFound, "no GameServer "+gsName), nil
-	case err != nil:
-		s.Log.Error(err, "Reading the GameServer failed", "gameServer", gsName)
-		return unavailable(ctx, "the Kubernetes API is not available"), nil
 	}
 
 	result, prob := s.storeRCONSecret(ctx, gs, name, password)
