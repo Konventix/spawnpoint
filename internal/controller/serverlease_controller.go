@@ -571,7 +571,9 @@ func (r *ServerLeaseReconciler) finalize(ctx context.Context, lease *spawnpointv
 		return ctrl.Result{RequeueAfter: retry}, nil
 	}
 	controllerutil.RemoveFinalizer(lease, spawnpointv1alpha1.LeaseFinalizer)
-	return ctrl.Result{}, r.Update(ctx, lease)
+	// A reconcile queued by the previous finalizer removal may still see the lease in the cache
+	// after it is gone; there is nothing left to release then.
+	return ctrl.Result{}, client.IgnoreNotFound(r.Update(ctx, lease))
 }
 
 // notify delivers the webhook of the lease's current phase unless status.notifiedPhase already
