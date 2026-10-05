@@ -1,0 +1,41 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spawnpoint-api
+  namespace: cs2
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - serverleases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - servertemplates
+  verbs:
+  - get
+  - list
+  - patch
+  - watch

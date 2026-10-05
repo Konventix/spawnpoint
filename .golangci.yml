@@ -52,6 +52,11 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Table tests repeat literal names, paths and JSON fields on purpose; constants would hide
+      # what a request sends.
+      - linters:
+          - goconst
+        path: _test\.go
     paths:
       - third_party$
       - builtin$

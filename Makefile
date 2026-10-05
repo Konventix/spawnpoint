@@ -45,11 +45,17 @@ help: ## Display this help.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="{./api/...,./cmd/...,./internal/controller/...}" output:crd:artifacts:config=config/crd/bases
+	# The api role has its own RBAC markers (internal/api/rbac.go) and its own Role (spec §7).
+	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-api paths="./internal/api/..." output:rbac:artifacts:config=config/rbac/api
 
 .PHONY: generate
-generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
+generate: controller-gen generate-api ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
+
+.PHONY: generate-api
+generate-api: oapi-codegen ## Generate the REST API server code (internal/api/gen) from api/openapi/spawnpoint.yaml.
+	"$(OAPI_CODEGEN)" -config internal/api/gen/oapi-codegen.yaml api/openapi/spawnpoint.yaml
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -95,6 +101,10 @@ kind-template-smoke: manifests kind ## Run the controller locally against kind: 
 .PHONY: kind-lease-smoke
 kind-lease-smoke: manifests kind ## Run the controller locally against kind: ServerLease via GameServerAllocation -> Ready with endpoint and RCON credentials, renew, release, expiry.
 	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-lease-smoke.sh
+
+.PHONY: kind-api-smoke
+kind-api-smoke: manifests kind ## Run controller and api locally against kind with a fake OIDC issuer and webhook receiver: REST lease -> lease.ready webhook -> credentials -> renew -> release -> lease.released, SSE.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-api-smoke.sh
 
 .PHONY: kind-down
 kind-down: kind ## Delete the local kind cluster.
@@ -209,6 +219,7 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+OAPI_CODEGEN ?= $(LOCALBIN)/oapi-codegen
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
@@ -224,6 +235,7 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
 ENVTEST_K8S_VERSION ?= 1.35
 
 GOLANGCI_LINT_VERSION ?= v2.13.1
+OAPI_CODEGEN_VERSION ?= v2.8.0
 KIND_VERSION ?= v0.33.0
 KUBEBUILDER_VERSION ?= v4.16.0
 
@@ -264,6 +276,11 @@ setup-envtest: envtest ## Download the binaries required for ENVTEST in the loca
 envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
 $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
+
+.PHONY: oapi-codegen
+oapi-codegen: $(OAPI_CODEGEN) ## Download oapi-codegen locally if necessary.
+$(OAPI_CODEGEN): $(LOCALBIN)
+	$(call go-install-tool,$(OAPI_CODEGEN),github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen,$(OAPI_CODEGEN_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.

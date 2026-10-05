@@ -161,8 +161,9 @@ type ServerLeaseStatus struct {
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 
-	// notifiedPhase is the last phase delivered to Konventix by webhook with a 2xx answer. While
-	// it differs from phase the reconciler keeps retrying the webhook.
+	// notifiedPhase is the last phase whose webhook delivery is finished: acknowledged with a 2xx
+	// answer, or given up after the controller's --webhook-give-up. While it differs from phase
+	// (and webhooks are configured) the reconciler keeps retrying the webhook.
 	// +optional
 	NotifiedPhase LeasePhase `json:"notifiedPhase,omitempty"`
 

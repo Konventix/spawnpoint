@@ -115,6 +115,12 @@ type GameBuildStatus struct {
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 
+	// notifiedPhase is the last phase (Verified or Failed) whose webhook delivery is finished:
+	// acknowledged with a 2xx answer, or given up after the controller's --webhook-give-up. While it
+	// differs from phase the controller keeps retrying the webhook.
+	// +optional
+	NotifiedPhase GameBuildPhase `json:"notifiedPhase,omitempty"`
+
 	// conditions represent the current state of the GameBuild resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
 	// Types used: Downloaded, SnapshotReady, Verified.

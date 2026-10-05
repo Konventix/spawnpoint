@@ -7,7 +7,7 @@ is documented separately.
 Sources of truth:
 
 - Contract: [`api/openapi/spawnpoint.yaml`](../api/openapi/spawnpoint.yaml) (OpenAPI 3.0.3,
-  version `0.2.0`). If this guide and the contract disagree, the contract wins.
+  version `0.2.1`). If this guide and the contract disagree, the contract wins.
 - Behaviour (German): [`Spawnpoint_SPEC.md`](../Spawnpoint_SPEC.md), mainly
   [§7 REST-API](../Spawnpoint_SPEC.md#7-rest-api), [§8 updates and event policy](../Spawnpoint_SPEC.md#8-speicher-und-updates-ceph),
   [§11 Konventix](../Spawnpoint_SPEC.md#11-integration-mit-konventix) and
@@ -37,8 +37,10 @@ It maps onto `ServerProvider` like this:
 | `status(lease)` | `GET /v1/leases/{id}` |
 | `release(lease)` | `DELETE /v1/leases/{id}` |
 
-**Status.** The contract is versioned and stable enough to build against; the server is not
-deployed yet. Pin the git tag `api-v0.2.0` of this repository and develop against a mock (below).
+**Status.** The contract is versioned and stable enough to build against; the server is
+implemented (M7) but not deployed yet. Pin the git tag `api-v0.2.1` of this repository (0.2.1
+only bounds the webhook retries, see section 6; no schema change against 0.2.0) and develop
+against a mock (below).
 Breaking changes bump the contract version and get a new tag.
 
 ## 2. Client, mock and contract tests
@@ -284,8 +286,10 @@ Receiving:
 
 Delivery semantics:
 
-- At least once, retried with exponential backoff on non-2xx, timeout or connection error, without
-  a fixed limit.
+- At least once, retried with exponential backoff (1 s, doubling, at most 5 min apart) on non-2xx,
+  timeout or connection error, for up to 1 h (configurable in Spawnpoint) after the phase
+  transition. After that the event is given up; if your endpoint was down that long, resync
+  (section 7).
 - Only for the **current** phase: if a lease moves on before an event was acknowledged, the older
   event is skipped. You can get `lease.expired` or `lease.released` without ever having seen
   `lease.ready`. Treat events as "this lease changed, here is its new phase" and, when in doubt,

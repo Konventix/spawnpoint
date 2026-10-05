@@ -36,12 +36,14 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
 )
 
 // Condition reasons on ServerLease (spec §5.2, §6.1).
@@ -70,6 +72,8 @@ const (
 	EventLeaseReleased = "LeaseReleased"
 	EventLeaseFailed   = "LeaseFailed"
 	EventTTLCapped     = "TTLCapped"
+	// EventWebhookGaveUp: the webhook of a phase was not acknowledged within --webhook-give-up.
+	EventWebhookGaveUp = "WebhookGaveUp"
 )
 
 // DefaultLeaseRetention is the default of --lease-retention: how long finished leases are kept.
@@ -91,6 +95,8 @@ const (
 	// conflictRetry is the wait after an optimistic-lock conflict or a foreign Secret.
 	conflictRetry           = time.Second
 	credentialsConflictPoll = 10 * time.Second
+	// leaseWorkers is the number of leases reconciled in parallel.
+	leaseWorkers = 4
 )
 
 // ServerLeaseReconciler reconciles a ServerLease: it allocates a GameServer from the template's
@@ -107,6 +113,9 @@ type ServerLeaseReconciler struct {
 	// Retention is how long Released, Expired and Failed leases are kept after status.finishedAt
 	// before the controller deletes them. 0 keeps them until someone deletes them.
 	Retention time.Duration
+	// Notifier delivers the lease.* webhooks (spec §7). Nil disables them; then neither the
+	// finalizer nor the retention waits for status.notifiedPhase.
+	Notifier *notify.Notifier
 	// Now returns the current time. Nil means time.Now; tests override it.
 	Now func() time.Time
 }
@@ -134,7 +143,7 @@ func (r *ServerLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if lease.DeletionTimestamp.IsZero() {
 		res, err = r.reconcile(ctx, lease)
 	} else {
-		err = r.finalize(ctx, lease)
+		res, err = r.finalize(ctx, lease)
 	}
 	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
 		// A stale cache or a concurrent writer; look again with fresh data.
@@ -230,6 +239,15 @@ func (r *ServerLeaseReconciler) reconcile(ctx context.Context, lease *spawnpoint
 				Observe(run.now.Sub(lease.CreationTimestamp.Time).Seconds())
 		}
 		r.emit(lease, run.events)
+	}
+	notified, retry, err := r.notify(ctx, lease, run.now)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !notified {
+		// Also holds back the retention until the final phase is delivered or given up.
+		run.requeueAfter(retry)
+		return ctrl.Result{RequeueAfter: run.requeue}, nil
 	}
 	if run.retentionOver {
 		if err := r.Delete(ctx, lease, client.Preconditions{UID: &lease.UID}); client.IgnoreNotFound(err) != nil {
@@ -509,10 +527,11 @@ func lostReason(gs *agonesv1.GameServer, lease *spawnpointv1alpha1.ServerLease) 
 }
 
 // finalize releases a deleted lease (spec §6.1 step 6, §7 release): Released with event if it was
-// still active, then GameServer and Secret are deleted and the finalizer removed.
-func (r *ServerLeaseReconciler) finalize(ctx context.Context, lease *spawnpointv1alpha1.ServerLease) error {
+// still active, then GameServer and Secret are deleted. The finalizer goes once the webhook of the
+// final phase is delivered or given up (at once without webhooks).
+func (r *ServerLeaseReconciler) finalize(ctx context.Context, lease *spawnpointv1alpha1.ServerLease) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(lease, spawnpointv1alpha1.LeaseFinalizer) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 	switch lease.Status.Phase {
 	case "", spawnpointv1alpha1.LeasePhasePending, spawnpointv1alpha1.LeasePhaseAllocating, spawnpointv1alpha1.LeasePhaseReady:
@@ -528,17 +547,58 @@ func (r *ServerLeaseReconciler) finalize(ctx context.Context, lease *spawnpointv
 		run.event(corev1.EventTypeNormal, EventLeaseReleased, "Release", msg, nil)
 		previous := lease.Status.Phase
 		if _, err := r.patchStatus(ctx, lease, run.st); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 		logf.FromContext(ctx).Info("Lease phase changed", "from", previous, "to", lease.Status.Phase,
 			"gameserver", lease.Status.GameServerName)
 		r.emit(lease, run.events)
 	}
 	if err := r.cleanup(ctx, lease); err != nil {
-		return err
+		return ctrl.Result{}, err
+	}
+	notified, retry, err := r.notify(ctx, lease, r.now())
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !notified {
+		return ctrl.Result{RequeueAfter: retry}, nil
 	}
 	controllerutil.RemoveFinalizer(lease, spawnpointv1alpha1.LeaseFinalizer)
-	return r.Update(ctx, lease)
+	return ctrl.Result{}, r.Update(ctx, lease)
+}
+
+// notify delivers the webhook of the lease's current phase unless status.notifiedPhase already
+// holds it (spec §6.1, §7). It reports whether the phase is settled (delivered, given up, a phase
+// without event, or webhooks disabled) and otherwise when to try again. A settled event is
+// recorded in status.notifiedPhase; giving up also emits a Warning event.
+func (r *ServerLeaseReconciler) notify(ctx context.Context, lease *spawnpointv1alpha1.ServerLease,
+	now time.Time) (bool, time.Duration, error) {
+	if !r.Notifier.Enabled() || lease.Status.NotifiedPhase == lease.Status.Phase {
+		return true, 0, nil
+	}
+	ev, occurred, ok := notify.LeaseEvent(lease)
+	if !ok {
+		return true, 0, nil
+	}
+	log := logf.FromContext(ctx).WithValues("event", ev.ID, "type", ev.Type)
+	out := r.Notifier.Deliver(ctx, notify.KindLease, ev, occurred, now)
+	if !out.Done {
+		log.Info("Webhook delivery failed, retrying", "error", out.Err.Error(), "retryAfter", out.RetryAfter)
+		return false, out.RetryAfter, nil
+	}
+	st := lease.Status.DeepCopy()
+	st.NotifiedPhase = lease.Status.Phase
+	if _, err := r.patchStatus(ctx, lease, st); err != nil {
+		return false, 0, err
+	}
+	if out.GaveUp {
+		log.Info("Gave up on webhook", "error", out.Err.Error(), "giveUp", r.Notifier.GiveUpAfter())
+		r.Recorder.Eventf(lease, nil, corev1.EventTypeWarning, EventWebhookGaveUp, "Notify",
+			"gave up delivering webhook %s (%s) after %s: %v", ev.Type, ev.ID, r.Notifier.GiveUpAfter(), out.Err)
+	} else {
+		log.Info("Delivered webhook")
+	}
+	return true, 0, nil
 }
 
 // cleanup deletes every GameServer of the lease (found live by label, so one from an unrecorded
@@ -820,6 +880,8 @@ func (r *ServerLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&spawnpointv1alpha1.ServerLease{}).
 		Watches(&agonesv1.GameServer{}, handler.EnqueueRequestsFromMapFunc(r.leasesForGameServer)).
+		// A webhook attempt may take up to its timeout; more workers keep other leases moving.
+		WithOptions(controller.Options{MaxConcurrentReconciles: leaseWorkers}).
 		Named("serverlease").
 		Complete(r)
 }
