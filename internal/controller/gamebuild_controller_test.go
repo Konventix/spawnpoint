@@ -43,6 +43,9 @@ const (
 	testImage       = "example.org/steamcmd:1"
 	testWorkload    = "gameserver"
 	testWorkloadKey = "sxcs.de/workload"
+
+	testCS2Image        = "example.org/cs2:1"
+	testSpawnpointImage = "example.org/spawnpoint:1"
 )
 
 var _ = Describe("GameBuild Controller", func() {
@@ -59,23 +62,7 @@ var _ = Describe("GameBuild Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		recorder = events.NewFakeRecorder(100)
-		tolerations, err := ParseTolerations(DefaultBuildTolerations)
-		Expect(err).NotTo(HaveOccurred())
-		r = &GameBuildReconciler{
-			Client:    k8sClient,
-			APIReader: k8sClient,
-			Scheme:    scheme.Scheme,
-			Recorder:  recorder,
-			Config: BuildConfig{
-				GoldenPVC:           testGoldenPVC,
-				VolumeSnapshotClass: "csi-rbd-snap",
-				SteamCMDImage:       testImage,
-				NodeSelector:        map[string]string{testWorkloadKey: testWorkload},
-				Tolerations:         tolerations,
-				JobDeadline:         time.Hour,
-				SnapshotTimeout:     30 * time.Minute,
-			},
-		}
+		r = newTestReconciler(recorder)
 		createGoldenPVC(ns)
 	})
 
@@ -149,17 +136,18 @@ var _ = Describe("GameBuild Controller", func() {
 		Expect(drainEvents(recorder)).To(ContainElement(ContainSubstring(EventSnapshotCreated)))
 		expectNoChange(r, gb)
 
-		By("moving to Verifying when the snapshot is ready")
+		By("moving to Verifying with a test pod when the snapshot is ready")
 		snap.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)}
 		Expect(k8sClient.Status().Update(ctx, snap)).To(Succeed())
 		res = reconcileBuild(r, gb)
-		Expect(res).To(Equal(ctrl.Result{}))
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 		gb = getBuild(gb)
 		Expect(gb.Status.Phase).To(Equal(spawnpointv1alpha1.GameBuildPhaseVerifying))
 		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionSnapshotReady, metav1.ConditionTrue, ReasonSnapshotReadyToUse)
-		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionVerified, metav1.ConditionUnknown, ReasonVerificationPending)
+		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionVerified, metav1.ConditionUnknown, ReasonVerificationRunning)
 		Expect(gb.Status.FinishedAt).To(BeNil())
-		Expect(drainEvents(recorder)).To(ContainElement(ContainSubstring(EventSnapshotReady)))
+		Expect(drainEvents(recorder)).To(ContainElements(ContainSubstring(EventSnapshotReady), ContainSubstring(EventVerificationStarted)))
+		Expect(k8sClient.Get(ctx, key(ns, verifyName(gb.Name)), &corev1.Pod{})).To(Succeed())
 
 		By("staying in Verifying with exactly one Job and one snapshot")
 		expectNoChange(r, gb)
@@ -327,6 +315,33 @@ var _ = Describe("GameBuild Controller", func() {
 		Expect(metav1.IsControlledBy(getJob(ns, job.Name), got)).To(BeFalse())
 	})
 })
+
+// newTestReconciler returns a reconciler talking to envtest without a cache.
+func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
+	tolerations, err := ParseTolerations(DefaultBuildTolerations)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return &GameBuildReconciler{
+		Client:    k8sClient,
+		APIReader: k8sClient,
+		Scheme:    scheme.Scheme,
+		Recorder:  recorder,
+		Config: BuildConfig{
+			GoldenPVC:           testGoldenPVC,
+			VolumeSnapshotClass: "csi-rbd-snap",
+			SteamCMDImage:       testImage,
+			NodeSelector:        map[string]string{testWorkloadKey: testWorkload},
+			Tolerations:         tolerations,
+			JobDeadline:         time.Hour,
+			SnapshotTimeout:     30 * time.Minute,
+			CS2Image:            testCS2Image,
+			SpawnpointImage:     testSpawnpointImage,
+			VerifyStorageClass:  "ceph-rbd",
+			VerifyTimeout:       15 * time.Minute,
+			VerifyCPU:           resource.MustParse("2"),
+			VerifyMemory:        resource.MustParse("4Gi"),
+		},
+	}
+}
 
 func key(ns, name string) types.NamespacedName {
 	return types.NamespacedName{Namespace: ns, Name: name}
