@@ -202,7 +202,7 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the ServerTemplate. Known types: Ready,
-                  PoolExhausted.
+                  BuildSelected, PoolExhausted.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

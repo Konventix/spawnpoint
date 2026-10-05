@@ -143,7 +143,7 @@ status:
   readyReplicas: 2
   allocatedReplicas: 1
   observedGeneration: 1
-  conditions: \[]          # Ready, PoolExhausted (siehe 6.2)
+  conditions: \[]          # Ready, BuildSelected, PoolExhausted (siehe 6.2)
 ```
 
 Validierung (OpenAPI und CEL im CRD):
@@ -159,6 +159,15 @@ Validierung (OpenAPI und CEL im CRD):
 * `configBundleURL`: leer oder absolute `http`/`https`-URL, höchstens 2048 Zeichen.
 * `env`: höchstens 64 Einträge, Schlüssel sind Env-Namen (`[A-Za-z_][A-Za-z0-9_]*`, höchstens 128 Zeichen), Werte höchstens 4096 Zeichen. Vom Controller verwaltete Variablen (`SRCDS\_TOKEN`, `CS2\_RCONPW`, `CS2\_CFG\_URL`, `CS2\_SKIP\_UPDATE`) sind verboten.
 * Das CS2-Image steht nicht im Template, es ist Controller-Konfiguration (gepinnt, siehe Abschnitt 9).
+
+Aktiver Build (`status.activeBuild`, M5):
+
+* Kandidaten sind die `GameBuild`s im Namespace des Templates mit `spec.game` gleich `spec.game` des Templates, `status.phase: Verified` und ohne `deletionTimestamp`.
+* `buildPolicy: auto`: der Kandidat mit der numerisch größten `spec.buildId` (Steam-Build-IDs steigen monoton; verglichen als Zahl, nicht als Text), bei Gleichstand der lexikografisch größere Name. Der Branch spielt keine Rolle; Builds anderer Branches gehören deshalb zu Templates mit `manual`.
+* `buildPolicy: manual`: `spec.promotedBuild`, sobald dieser Build ein Kandidat ist. Ist er es nicht (fehlt, anderes Spiel, noch nicht oder nie `Verified`), bleibt `status.activeBuild` unverändert. Ohne `promotedBuild` und ohne bisherigen aktiven Build gibt es keinen aktiven Build, auch wenn `Verified`-Builds existieren.
+* Ein bereits gesetzter aktiver Build bleibt auch dann aktiv, wenn er später nicht mehr Kandidat ist (z. B. gelöscht), solange die Policy keinen anderen liefert. Laufende Server hängen nur am Snapshot, nicht am GameBuild-Objekt.
+* Condition `BuildSelected`: `True` (Reason `NewestVerified` bzw. `Promoted`), wenn der aktive Build der ist, den die Policy verlangt. Sonst `False` mit `NoVerifiedBuild`, `NoPromotedBuild` oder `PromotedBuildNotVerified` (die Meldung nennt den weiter aktiven Build).
+* Ohne aktiven Build legt der Reconciler keinen Fleet an (ein vorhandener bleibt unverändert), Condition `Ready=False` mit Reason `NoActiveBuild`.
 
 ### 5.2 ServerLease
 
@@ -301,11 +310,36 @@ Invarianten:
 * Setzt im Pod-Template das Volume für die Spieldateien als generic ephemeral volume mit `dataSource` auf den `VolumeSnapshot` des aktiven Builds (siehe Abschnitt 8, offen bis Meilenstein 1 bestätigt).
 * `buildPolicy: auto`: Wechselt `status.activeBuild` auf den neuesten `Verified`-Build und patcht den Fleet.
 * `buildPolicy: manual`: Wechsel erst nach `POST /v1/builds/{name}/promote`.
-* Netzwerk: keine `hostPort`s (`ports: []` im GameServer-Spec). Jeder GameServer bekommt einen eigenen `Service` vom Typ `LoadBalancer` aus dem MetalLB-Pool `gameserver` (Annotation `metallb.io/address-pool: gameserver`, `externalTrafficPolicy: Local`, Selector `agones.dev/gameserver=<name>`). Ports immer fest: `27015/UDP` (Game), `27015/TCP` (RCON), `27020/UDP` (CSTV). Die Service-IP geht per `+net_public_adr` an CS2 und als Annotation `agones.dev/sdk-public-address` an den GameServer.
+* Netzwerk: keine `hostPort`s (`ports: []` im GameServer-Spec). Jeder GameServer bekommt einen eigenen `Service` vom Typ `LoadBalancer` aus dem MetalLB-Pool `gameserver` (Annotation `metallb.io/address-pool: gameserver`, `externalTrafficPolicy: Local`, Selector `agones.dev/gameserver=<name>`). Ports immer fest: `27015/UDP` (Game), `27015/TCP` (RCON), `27020/UDP` (CSTV). Die Service-IP geht per `+net_public_adr` an CS2 und als Annotation an den GameServer (`spawnpoint.sxcs.de/public-address` vom Controller, nach dem Start `agones.dev/sdk-public-address` vom Sidecar, siehe unten und Abschnitt 9).
 * Die Services legt der Controller an (Watch auf GameServer des Fleets, OwnerReference auf den GameServer), nicht der Pod selbst. Damit braucht der Pod kein RBAC auf Services. Der Prototyp nutzt dafür noch einen initContainer mit `kubectl`.
 * Die Poolgröße (derzeit 41 Adressen, 10.99.142.110–150) begrenzt die Zahl gleichzeitiger Server. Bleibt ein Service ohne IP, setzt der Template-Reconciler eine Condition `PoolExhausted`.
 * `status.address` des GameServers ist die Node-IP und für Spieler unbrauchbar. Maßgeblich ist die Service-IP.
 * Setzt `nodeSelector` `sxcs.de/workload: gameserver` und die passende Toleration (Taint `sxcs.de/workload=gameserver:NoSchedule`), zusätzlich nach `cpuClass`, falls gesetzt. Requests gleich Limits (Guaranteed QoS).
+
+Umsetzung (M5):
+
+* **Fleet** `<template>` im Namespace des Templates, OwnerReference (Controller) auf das Template, Labels `spawnpoint.sxcs.de/template: <template>` und `app.kubernetes.io/{name,managed-by}: spawnpoint`. Strategie `RollingUpdate` (`maxSurge`/`maxUnavailable` 25 %), `scheduling: Packed`, GameServer-Spec: `container: cs2`, `ports: []`, `health` wie im Prototyp (`initialDelaySeconds: 120`, `periodSeconds: 10`, `failureThreshold: 3`), `sdkServer.logLevel: Info`. GameServer und Pod tragen die Labels `spawnpoint.sxcs.de/template` und `spawnpoint.sxcs.de/gamebuild: <aktiver Build>` (der Lease-Reconciler liest daraus `status.build`). Pod-Aufbau siehe Abschnitt 9.
+* Der Klon (`cs2-data`) bekommt die StorageClass `--fleet-storage-class` (Default `ceph-rbd`), `dataSource` auf `status.snapshotName` des aktiven Builds und als Größe `status.restoreSize` des Snapshots (Rückfall: Request des Basis-PVC, wie beim Test-Pod). Fehlt der Snapshot, bleibt der Fleet unverändert: `Ready=False`, Reason `SnapshotMissing`.
+* **Idempotenz:** Der Reconciler berechnet den Soll-Spec des Fleets ohne `replicas` und legt seinen Hash als Annotation `spawnpoint.sxcs.de/spec-hash` am Fleet ab. Nur wenn der Hash abweicht, ersetzt er `spec` (und übernimmt dabei `spec.replicas` des vorhandenen Fleets, die der Autoscaler pflegt). Defaults des Agones-Webhooks lösen so keine Dauer-Updates aus; Handänderungen am Fleet überschreibt erst die nächste Änderung am Template oder Build. In den Hash geht auch der Inhalt von `entry.sh` ein: Eine neue Fassung rollt die `Ready`-Server aus. Ein fremder Fleet gleichen Namens (ohne OwnerReference auf das Template) wird nie übernommen: `Ready=False`, Reason `FleetConflict`.
+* **Puffer:** `bufferSize > 0`: `FleetAutoscaler` `<template>` (OwnerReference auf das Template, gleicher Spec-Hash-Mechanismus) mit Policy `Buffer`, `bufferSize` aus dem Template, `minReplicas: 0` (Agones ignoriert es dann) und `maxReplicas = max(--fleet-max-replicas, bufferSize)`, Default 40 (Poolgröße 41 minus eine Reserve). Ein neuer Fleet startet mit `replicas = bufferSize`. `bufferSize: 0`: kein Autoscaler (ein vorhandener wird gelöscht), `replicas: 0`; vergebene Server bleiben bis zur Freigabe.
+* **Service pro GameServer:** Der Reconciler beobachtet GameServer mit `agones.dev/fleet: <template>` und legt pro GameServer ohne `deletionTimestamp` einen Service mit dem Namen des GameServers an (Rückfall bei ungültigem DNS-Label: gekürzt mit Hash). Labels `spawnpoint.sxcs.de/template`, `spawnpoint.sxcs.de/gameserver: <gs>`, `app.kubernetes.io/component: gameserver-service`; Annotation `metallb.io/address-pool: <--metallb-address-pool>` (Default `gameserver`); `type: LoadBalancer`, `externalTrafficPolicy: Local`, Selector `agones.dev/gameserver: <gs>`, Ports `game-udp` 27015/UDP, `rcon-tcp` 27015/TCP, `tv-udp` 27020/UDP. OwnerReference auf den GameServer (ohne `blockOwnerDeletion`), Abweichungen in Ports, Selector, Typ oder Pool-Annotation werden zurückgesetzt.
+* Hat der Service eine IP (`status.loadBalancer.ingress[0].ip`), schreibt der Reconciler sie als Annotation **`spawnpoint.sxcs.de/public-address`** (nur die IP, Ports sind fest) an den GameServer. Daraus liest sie der Sidecar (Abschnitt 9) und später der Lease-Reconciler.
+* **`PoolExhausted`:** `True`, solange mindestens ein Service des Templates länger als `--service-ip-timeout` (Default 60s) nach dem Anlegen keine IP hat; die Meldung nennt Anzahl und die ersten Services. Sonst `False` (Reason `AddressesAssigned`). Bis zum Ablauf der Frist schaut der Reconciler per `RequeueAfter` erneut nach.
+* **Status:** `fleetRef`, `readyReplicas` und `allocatedReplicas` aus dem Fleet-Status, `observedGeneration`. `Ready=True` (Reason `FleetUpToDate`), wenn der Fleet zum Template und zum aktiven Build passt; sonst `False` mit `NoActiveBuild`, `SnapshotMissing` oder `FleetConflict`. Kubernetes-Events: `FleetCreated`, `FleetUpdated` (mit altem und neuem Build), `ActiveBuildChanged`.
+* Watches: Template, eigene Fleets und FleetAutoscaler, alle GameBuilds (lösen die Templates desselben Spiels aus), GameServer mit Label `agones.dev/fleet`, Services mit Label `spawnpoint.sxcs.de/template`. Kein Finalizer: Fleet und Autoscaler gehen per OwnerReference mit dem Template, Services mit ihrem GameServer.
+* Der Reconciler hält wie der Build-Controller die ConfigMap `spawnpoint-cs2-entry` aktuell, bevor er einen Fleet anlegt oder ändert.
+
+Zusätzliche Flags der Rolle `controller` (M5):
+
+|Flag|Default|Zweck|
+|-|-|-|
+|`--fleet-storage-class`|`ceph-rbd`|StorageClass der Klone im Fleet|
+|`--fleet-max-replicas`|`40`|`maxReplicas` des FleetAutoscalers (mindestens `bufferSize`)|
+|`--metallb-address-pool`|`gameserver`|Wert der Annotation `metallb.io/address-pool` der Services|
+|`--service-ip-timeout`|`60s`|Ab hier zählt ein Service ohne IP als `PoolExhausted`|
+|`--fleet-fake-server`|aus|Ersetzt `cs2` im Fleet durch das Spawnpoint-Image in der Rolle `fake-cs2` (nur Tests und kind)|
+
+`--cs2-image` und `--spawnpoint-image` (Abschnitt 6.3) gelten auch für den Fleet.
 
 ### 6.3 Build-Controller
 
@@ -510,6 +544,18 @@ Sidecar:
 * Liest das RCON-Passwort (siehe offene Punkte zur Erzeugung) und macht es für Spawnpoint abrufbar.
 * Kein Wissen über TMT2 oder Matches.
 
+Umsetzung im Fleet (M5, RCON-Passwort als PoC nach Abschnitt 19; `token-claim` folgt mit M8):
+
+* Pod: uid/gid/`fsGroup` 1000, `runAsNonRoot`, Seccomp `RuntimeDefault`, `fsGroupChangePolicy: OnRootMismatch`. Kein eigener ServiceAccount: Agones setzt dann seinen SDK-ServiceAccount und blendet das Token im Container `cs2` aus; die Spawnpoint-Container blenden es mit einem leeren `emptyDir` über `/var/run/secrets/kubernetes.io/serviceaccount` ebenfalls aus. Der Pod braucht kein RBAC.
+* Volumes: `cs2-data` (Klon, Abschnitt 6.2), `entry` (ConfigMap `spawnpoint-cs2-entry`, Modus 0555), `shared` (`emptyDir`, für `cs2` nur lesend).
+* initContainer `rcon-init` (Spawnpoint-Image, `--role=rcon-init`): schreibt ein zufälliges RCON-Passwort (32 Hex-Zeichen) nach `/shared/rcon_password` (Modus 0600). Existiert die Datei schon (Neustart der Init-Phase), bleibt sie.
+* Container `cs2`: `--cs2-image`, `entry.sh` aus der ConfigMap per `subPath`. Env: zuerst `spec.env` des Templates (nach Schlüssel sortiert), dann vom Controller: `CS2_SKIP_UPDATE=1`, `CS2_SERVER_HIBERNATE=0` (nur wenn `spec.env` es nicht setzt), `CS2_CFG_URL` aus `configBundleURL` (falls gesetzt), `CS2_PORT=27015`, `TV_PORT=27020` (fest, gleichnamige Einträge aus `spec.env` werden ersetzt, weil der Service diese Ports hat) und `SPAWNPOINT_SHARED_DIR=/shared`. Requests gleich Limits aus `spec.resources`.
+* `entry.sh`-Patch: Ist `SPAWNPOINT_SHARED_DIR` gesetzt, liest das Skript vor allem anderen `CS2_RCONPW` aus `rcon_password` und wartet, bis `public_ip` existiert (Meldung alle 30 s, ohne eigene Frist). Danach setzt der bestehende Patch `+net_public_adr <ip>` über `CS2_ADDITIONAL_ARGS`. Ohne die Variable (Test-Pod der Verifikation) ändert sich nichts.
+* Container `sidecar` (Spawnpoint-Image, `--role=sidecar`, Requests gleich Limits 100m/64Mi): verbindet sich mit dem Agones-SDK (`agones.dev/agones/sdks/go` 1.61.0, Wiederholung bis es antwortet) und sendet ab dann alle 5 s `Health`. Er fragt per SDK `GameServer()` alle 2 s nach der Annotation `spawnpoint.sxcs.de/public-address` (vom Controller, Abschnitt 6.2) und schreibt die IP nach `/shared/public_ip`; auf die IP wartet er ohne Frist (Pool erschöpft: `PoolExhausted` am Template). Danach meldet er sich per RCON mit dem Passwort aus `rcon_password` auf `127.0.0.1:27015` an und führt `status` aus, bis eine nicht leere Antwort kommt (CS2 nimmt RCON erst nach dem Laden der Map an). Dann setzt er per SDK `SetAnnotation` die Annotationen **`agones.dev/sdk-rcon-password`** (Passwort) und **`agones.dev/sdk-public-address`** (`<ip>:27015`) und ruft `Ready()`. Antwortet RCON nicht innerhalb von `--ready-timeout` (Default 10m) nach Eintreffen der IP, oder lehnt der Server das Passwort dreimal ab, stellt er die `Health`-Pings ein; Agones markiert den GameServer dann `Unhealthy` und der Fleet ersetzt ihn. Passwort und SDK-Antworten erscheinen nie im Log.
+* **PoC-Abwägung:** Das RCON-Passwort steht im Klartext als Annotation am GameServer und ist für jeden lesbar, der GameServer im Namespace `cs2` lesen darf (Agones-Controller, Spawnpoint, Betreiber). Der Lease-Reconciler (M6) kopiert es in das Credentials-Secret des Leases. Die Variante über einen internen Endpunkt (Abschnitt 19) ersetzt das später.
+* Rolle `fake-cs2` im Fleet (`--fleet-fake-server`, nur Tests und kind): liest das Passwort mit `--rcon-password-file` aus `/shared/rcon_password` und beantwortet zusätzlich `status` (Map-Zeile mit `de_dust2`).
+* Guaranteed QoS gilt für den ganzen Pod nur, wenn auch der Agones-SDK-Sidecar Requests gleich Limits hat. Das ist Helm-Konfiguration von Agones (`agones.image.sdk.cpuRequest/cpuLimit/memoryRequest/memoryLimit`), nicht Teil von Spawnpoint (offen, Abschnitt 19).
+
 TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`logaddress\_add\_http`). Spawnpoint muss nur sicherstellen, dass TMT2 den Pod erreicht und der Pod TMT2 erreicht.
 
 ## 10\. Scheduling und Hardware
@@ -572,7 +618,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt. **Erledigt 05.10.2026:** Vollinstallation 520 s, Snapshot 3 s, Fleet-Patch bis neuer Server `Ready` rund 40 s. Der `Allocated`-Server blieb auf dem alten Snapshot, der `Ready`-Server wurde sofort ersetzt. Delta-Update anonym nicht möglich (Abschnitt 8)|
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
 |M4|Verifikation per Test-Pod (RCON `version`)|`Verified`/`Failed` zuverlässig|
-|M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build|
+|M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build. Vorgezogen aus M9 als PoC: Sidecar (SDK, RCON-`status`, `Ready`), RCON-Passwort per initContainer, Service pro GameServer (Abschnitte 6.2, 9). `make kind-template-smoke` prüft Fleet, `Ready` per Sidecar, MetalLB-IP und Rollout auf einen neuen Build|
 |M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar|
 |M7|API-Fassade, Auth, Webhooks, SSE|Lease über REST anfordern|
 |M8|`SteamServerAccount`-CRD, Token-Pool-Reconciler, interner Claim-Endpunkt, initContainer|Jeder Server startet mit eigenem, automatisch erzeugtem GSLT|
@@ -653,7 +699,7 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~Versionen~~: Kubernetes 1.35.7 (RKE2), Agones 1.61.0 (Allocator-Service und Ping nicht installiert, Allokation nur über die Kubernetes-API), ceph-csi-rbd 3.17.1, Snapshot-Controller v8.5, MetalLB 0.16.1, VolumeSnapshotClass `csi-rbd-snap`.
 * ~~Repo-Ort~~: `gitlab.sxcs.de/Spawnpoint/Spawnpoint`.
 
-* ~~RCON-Passwort pro Server~~ (05.10.2026): PoC-Variante. Ein initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, `pre.sh` exportiert es als `CS2\_RCONPW`, der Sidecar setzt es per Agones-SDK als Annotation am GameServer, der Lease-Reconciler übernimmt es ins Credentials-Secret. Die interne Endpunkt-Variante bleibt Option für später.
+* ~~RCON-Passwort pro Server~~ (05.10.2026): PoC-Variante. Ein initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, der `entry.sh`-Patch liest es als `CS2\_RCONPW` (umgesetzt in M5, Abschnitt 9), der Sidecar setzt es per Agones-SDK als Annotation am GameServer, der Lease-Reconciler übernimmt es ins Credentials-Secret. Die interne Endpunkt-Variante bleibt Option für später.
 * ~~CSTV-Port~~ (05.10.2026): `27020/UDP` kommt in den Service pro GameServer (Abschnitt 6.2).
 * ~~Konventix im Cluster~~ (05.10.2026): Konventix läuft im selben Cluster (Namespace `konventix`). Die Spawnpoint-API bekommt zunächst nur einen internen `Service`, keinen Ingress; Webhooks gehen clusterintern an den Konventix-Service.
 * ~~Steam-Web-API-Key~~ (05.10.2026): Der Key, den Konventix bereits nutzt, wird wiederverwendet: OpenBAO `rke2/prod/workloads/konventix/social`, Feld `STEAM\_API\_KEY`. Spawnpoint braucht dafür ein eigenes ExternalSecret und eine Leseberechtigung auf diesen Pfad (M8). Die Game-Server-Accounts entstehen damit unter dem Steam-Konto, dem dieser Key gehört; die Anforderungen aus Abschnitt 12 (nicht eingeschränkt, CS2 in der Bibliothek, Bann-Risiko) gelten für dieses Konto.
@@ -673,3 +719,5 @@ Offen:
 9. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
 10. **Fehlende Lese-Endpunkte:** `GET /v1/leases` (Resync von Konventix nach Ausfall) und `GET /v1/builds/{name}`.
 11. **Autorisierung:** Reicht „jeder gültige Client“, oder Scopes für `credentials` und `promote`?
+12. **Guaranteed QoS der Fleet-Pods:** Der Agones-SDK-Sidecar hat per Default nur einen CPU-Request (`agones.image.sdk.*` im Helm-Chart). Für Guaranteed QoS und exklusive Kerne (Abschnitt 10) müssen dort Requests gleich Limits gesetzt werden (Fleet-Bundle von Agones).
+13. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
