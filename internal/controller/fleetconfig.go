@@ -40,7 +40,8 @@ const (
 	// PoolExhausted.
 	DefaultServiceIPTimeout = time.Minute
 	// DefaultInternalAPIURL is the internal endpoint of the api role (spec §7) that token-claim calls.
-	DefaultInternalAPIURL = "http://spawnpoint-api.cs2.svc.cluster.local:8082"
+	// The api runs in the release namespace (spawnpoint), not in the game namespace of the pods.
+	DefaultInternalAPIURL = "http://spawnpoint-api.spawnpoint.svc.cluster.local:8082"
 )
 
 // FleetConfig configures the template controller. It is filled from flags in cmd/main.go.

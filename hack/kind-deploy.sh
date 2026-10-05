@@ -2,12 +2,14 @@
 # Installs the Helm chart (charts/spawnpoint) into the kind cluster from hack/kind-up.sh and smokes
 # the deployed release through its in-cluster Service. DEV ONLY, kind only.
 #   1. builds the Spawnpoint image and a helper image (hack/apismoke) and loads both into kind,
-#   2. runs the fake OIDC issuer and the webhook receiver as pods in the namespace,
-#   3. helm upgrade --install with values-dev.yaml + hack/kind-deploy-values.yaml (CRDs from the
-#      chart, fake steamcmd and fake game server flags),
-#   4. checks: both Deployments ready, the controller holds the leader election Lease, /readyz,
-#      /healthz and /metrics of the api and the controller through port-forwards, auth (401/403),
-#      the api NetworkPolicy (reachable from namespace konventix only),
+#   2. runs the fake OIDC issuer and the webhook receiver as pods in the release namespace,
+#   3. helm upgrade --install into the release namespace (spawnpoint) with gameNamespace cs2,
+#      values-dev.yaml + hack/kind-deploy-values.yaml (CRDs from the chart, fake steamcmd and fake
+#      game server flags),
+#   4. checks: both Deployments ready, the controller holds the leader election Lease in the release
+#      namespace, /readyz, /healthz and /metrics of the api and the controller through port-forwards,
+#      auth (401/403), the api NetworkPolicy (REST port from namespace konventix only, internal claim
+#      port from the game namespace only), every RoleBinding in place,
 #      and the M7 flow through the Service: GameBuild -> Verified (webhook build.verified) ->
 #      ServerTemplate with a ready server -> POST /v1/leases -> Ready (webhook lease.ready) ->
 #      credentials -> status UI (hack/kind-ui-smoke.sh) -> DELETE -> 404 (webhook lease.released),
@@ -23,7 +25,10 @@ KIND="${KIND:-kind}"
 DOCKER="${CONTAINER_TOOL:-docker}"
 DISTROLESS_IMAGE="${DISTROLESS_IMAGE:-gcr.io/distroless/static:nonroot}"
 KIND_CLUSTER="${KIND_CLUSTER:-spawnpoint-dev}"
+# The game namespace (CRs, game servers, golden PVC) and the release namespace (the chart's own
+# objects, helpers, Secrets it consumes), both created by hack/kind-up.sh.
 NS="${GAMESERVER_NAMESPACE:-cs2}"
+RNS="${RELEASE_NAMESPACE:-spawnpoint}"
 RELEASE="${RELEASE:-spawnpoint}"
 TIMEOUT="${TIMEOUT:-300s}"
 API_PORT="${API_PORT:-18080}"
@@ -33,19 +38,20 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
-h() { "$HELM" --kube-context "$CTX" -n "$NS" "$@"; }
+r() { "$KUBECTL" --context "$CTX" -n "$RNS" "$@"; }
+h() { "$HELM" --kube-context "$CTX" -n "$RNS" "$@"; }
 
 GOLDEN=kind-deploy-golden
-ISSUER_URL="http://fake-issuer.${NS}.svc.cluster.local:8080"
-RECEIVER_URL="http://webhook-receiver.${NS}.svc.cluster.local:8080/spawnpoint"
+ISSUER_URL="http://fake-issuer.${RNS}.svc.cluster.local:8080"
+RECEIVER_URL="http://webhook-receiver.${RNS}.svc.cluster.local:8080/spawnpoint"
 
 undeploy() {
-  echo "--- uninstall release $RELEASE and the dev helpers from $NS"
+  echo "--- uninstall release $RELEASE and the dev helpers from $RNS, leftovers from $NS"
   h uninstall "$RELEASE" --wait --timeout 120s >/dev/null 2>&1 || true
-  k delete deployment,service fake-issuer webhook-receiver --ignore-not-found >/dev/null
-  k delete secret spawnpoint-webhook --ignore-not-found >/dev/null
+  r delete deployment,service fake-issuer webhook-receiver --ignore-not-found >/dev/null
+  r delete secret spawnpoint-webhook --ignore-not-found >/dev/null
+  r delete lease f059856e.sxcs.de --ignore-not-found >/dev/null
   k delete configmap spawnpoint-cs2-entry --ignore-not-found >/dev/null
-  k delete lease f059856e.sxcs.de --ignore-not-found >/dev/null
   local pv
   pv="$(k get pvc "$GOLDEN" -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)"
   k delete pvc "$GOLDEN" --ignore-not-found --wait=true --timeout=120s >/dev/null
@@ -77,10 +83,11 @@ cleanup() {
   set +e
   if [ "$rc" -ne 0 ]; then
     echo "--- state at failure" >&2
-    k get deploy,pods,svc,lease,serverlease,servertemplate,gamebuild,gameserver -o wide >&2
+    r get deploy,pods,svc,lease -o wide >&2
+    k get pods,svc,lease,serverlease,servertemplate,gamebuild,gameserver -o wide >&2
     for d in spawnpoint-controller spawnpoint-api webhook-receiver; do
       echo "--- logs deployment/$d (tail)" >&2
-      k logs "deployment/$d" --tail=30 >&2
+      r logs "deployment/$d" --tail=30 >&2
     done
   fi
   [ -z "$LEASE" ] || k delete serverlease "$LEASE" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1
@@ -135,12 +142,12 @@ expect_status() {
 body() { jq -r "$1" "$WORK/body"; }
 # The receiver logs every accepted event as "accepted <json>".
 webhook_event() {
-  k logs deployment/webhook-receiver 2>/dev/null | sed -n 's/.*accepted //p' |
+  r logs deployment/webhook-receiver 2>/dev/null | sed -n 's/.*accepted //p' |
     jq -e --arg t "$1" --arg s "$2" 'select(.type == $t and (.lease == $s or .build == $s))' >/dev/null
 }
 port_forward() {
   local target="$1" ports="$2"
-  "$KUBECTL" --context "$CTX" -n "$NS" port-forward "$target" "$ports" >"$WORK/pf-${target//\//-}.log" 2>&1 &
+  "$KUBECTL" --context "$CTX" -n "$RNS" port-forward "$target" "$ports" >"$WORK/pf-${target//\//-}.log" 2>&1 &
   PIDS+=($!)
 }
 
@@ -148,6 +155,8 @@ others="$(k get gamebuilds,servertemplates,serverleases -o name 2>/dev/null || t
 [ -z "$others" ] || fail "namespace $NS already has GameBuilds, ServerTemplates or ServerLeases (another smoke running?): $others"
 "$KUBECTL" --context "$CTX" -n metallb-system get ipaddresspool gameserver >/dev/null 2>&1 ||
   fail "MetalLB address pool 'gameserver' missing, run make kind-up"
+"$KUBECTL" --context "$CTX" get namespace "$RNS" >/dev/null 2>&1 ||
+  fail "release namespace $RNS missing, run make kind-up"
 
 echo "--- images $IMAGE and $HELPER_IMAGE, loaded into kind"
 (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd && CGO_ENABLED=0 go build -o "$WORK/apismoke" ./hack/apismoke)
@@ -166,11 +175,11 @@ EOF
 "$KIND" load docker-image "$IMAGE" "$HELPER_IMAGE" --name "$KIND_CLUSTER" >/dev/null
 "$DOCKER" rmi "$IMAGE" "$HELPER_IMAGE" >/dev/null 2>&1 || true
 
-echo "--- dev helpers: fake OIDC issuer ($ISSUER_URL), webhook receiver (fails the first delivery)"
+echo "--- dev helpers in $RNS: fake OIDC issuer ($ISSUER_URL), webhook receiver (fails the first delivery)"
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$WORK/webhook-secret"
-k create secret generic spawnpoint-webhook --from-file=secret="$WORK/webhook-secret" \
-  --dry-run=client -o yaml | k apply -f - >/dev/null
-k apply -f - >/dev/null <<EOF
+r create secret generic spawnpoint-webhook --from-file=secret="$WORK/webhook-secret" \
+  --dry-run=client -o yaml | r apply -f - >/dev/null
+r apply -f - >/dev/null <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: fake-issuer, labels: {app: fake-issuer}}
@@ -222,9 +231,9 @@ spec:
   selector: {app: webhook-receiver}
   ports: [{name: http, port: 8080, targetPort: http}]
 EOF
-k rollout status deployment/fake-issuer deployment/webhook-receiver --timeout=120s >/dev/null
+r rollout status deployment/fake-issuer deployment/webhook-receiver --timeout=120s >/dev/null
 
-echo "--- golden PVC $GOLDEN"
+echo "--- golden PVC $GOLDEN in the game namespace $NS"
 k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -232,27 +241,36 @@ metadata: {name: ${GOLDEN}}
 spec: {accessModes: [ReadWriteOnce], storageClassName: ceph-rbd-retain, resources: {requests: {storage: 1Gi}}}
 EOF
 
-echo "--- helm upgrade --install $RELEASE (values-dev.yaml + hack/kind-deploy-values.yaml)"
+echo "--- helm upgrade --install $RELEASE into $RNS, gameNamespace $NS (values-dev.yaml + hack/kind-deploy-values.yaml)"
 h upgrade --install "$RELEASE" "$REPO_ROOT/charts/spawnpoint" \
   -f "$REPO_ROOT/charts/spawnpoint/values-dev.yaml" \
   -f "$REPO_ROOT/hack/kind-deploy-values.yaml" \
+  --set gameNamespace="$NS" \
   --set image.repository=spawnpoint \
   --set image.tag="$TAG" \
   --set api.oidc.issuerURL="$ISSUER_URL" \
   --set controller.webhook.url="$RECEIVER_URL" \
   --wait --timeout "$TIMEOUT" >/dev/null
-k rollout status deployment/spawnpoint-controller deployment/spawnpoint-api deployment/spawnpoint-ui --timeout="$TIMEOUT"
-[ "$(k get deployment spawnpoint-api -o jsonpath='{.status.readyReplicas}')" = 2 ] || fail "api not 2/2 ready"
-k get pdb spawnpoint-api >/dev/null || fail "no PodDisruptionBudget for the api"
+r rollout status deployment/spawnpoint-controller deployment/spawnpoint-api deployment/spawnpoint-ui --timeout="$TIMEOUT"
+[ "$(r get deployment spawnpoint-api -o jsonpath='{.status.readyReplicas}')" = 2 ] || fail "api not 2/2 ready"
+r get pdb spawnpoint-api >/dev/null || fail "no PodDisruptionBudget for the api"
+echo "--- namespaces: Spawnpoint in $RNS, its Roles for the managed objects in $NS"
+for rb in spawnpoint-controller spawnpoint-api spawnpoint-ui; do
+  [ "$(k get rolebinding "$rb" -o jsonpath='{.subjects[0].namespace}')" = "$RNS" ] ||
+    fail "RoleBinding $rb in $NS does not bind the ServiceAccount in $RNS"
+done
+r get rolebinding spawnpoint-leader-election spawnpoint-ui-release >/dev/null || fail "release namespace RoleBindings missing"
+[ -z "$(k get deploy,svc -l app.kubernetes.io/instance="$RELEASE" -o name)" ] || fail "release objects in the game namespace $NS"
 for crd in gamebuilds servertemplates serverleases steamserveraccounts; do
   [ "$("$KUBECTL" --context "$CTX" get crd "$crd.spawnpoint.sxcs.de" -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}')" = "$RELEASE" ] ||
     fail "CRD $crd not installed by the release"
 done
 
 echo "--- leader election"
-CONTROLLER_POD="$(k get pod -l app.kubernetes.io/component=controller,app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}')"
-holder() { k get lease f059856e.sxcs.de -o jsonpath='{.spec.holderIdentity}' | grep -q "^${CONTROLLER_POD}_"; }
-wait_for "controller $CONTROLLER_POD holds Lease f059856e.sxcs.de" 60 holder
+CONTROLLER_POD="$(r get pod -l app.kubernetes.io/component=controller,app.kubernetes.io/instance="$RELEASE" -o jsonpath='{.items[0].metadata.name}')"
+holder() { r get lease f059856e.sxcs.de -o jsonpath='{.spec.holderIdentity}' | grep -q "^${CONTROLLER_POD}_"; }
+wait_for "controller $CONTROLLER_POD holds Lease f059856e.sxcs.de in $RNS" 60 holder
+! k get lease f059856e.sxcs.de >/dev/null 2>&1 || fail "leader election Lease in the game namespace $NS"
 
 echo "--- probes and metrics through port-forwards"
 port_forward svc/spawnpoint-api "${API_PORT}:80"
@@ -274,7 +292,17 @@ expect_status 403 "$(call GET /v1/leases/lease-0000000000000000/credentials "$LE
 echo "--- NetworkPolicy: the api answers pods in namespace konventix, not in default (kindnet enforces policies)"
 probe() {
   "$KUBECTL" --context "$CTX" -n "$1" run "np-probe-${BUILD}" --rm -i --restart=Never --image="${BUSYBOX_IMAGE:-busybox:1.37}" \
-    -- wget -q -T 5 -O- "http://spawnpoint-api.${NS}.svc.cluster.local/healthz" 2>/dev/null | grep -q '^ok'
+    -- wget -q -T 5 -O- "http://spawnpoint-api.${RNS}.svc.cluster.local/healthz" 2>/dev/null | grep -q '^ok'
+}
+# probe_internal <namespace> [attempts]: TCP connect to the internal claim port (token-claim of the
+# game server pods). kindnet programs the policy for a fresh source pod with a short delay.
+probe_internal() {
+  local out
+  out="$("$KUBECTL" --context "$CTX" -n "$1" run "np-internal-${BUILD}-$RANDOM" --rm -i --restart=Never \
+    --image="${BUSYBOX_IMAGE:-busybox:1.37}" -- sh -c \
+    "for i in \$(seq ${2:-1}); do nc -z -w 5 spawnpoint-api.${RNS}.svc.cluster.local 8082 && echo open && exit 0; sleep 2; done; exit 1" \
+    2>/dev/null || true)"
+  grep -q '^open' <<<"$out"
 }
 KONVENTIX_NS_EXISTED=true
 "$KUBECTL" --context "$CTX" get namespace konventix >/dev/null 2>&1 || KONVENTIX_NS_EXISTED=false
@@ -282,6 +310,9 @@ KONVENTIX_NS_EXISTED=true
 probe konventix || fail "api not reachable from namespace konventix"
 ! probe default || fail "api reachable from namespace default despite the NetworkPolicy"
 [ "$KONVENTIX_NS_EXISTED" = true ] || "$KUBECTL" --context "$CTX" delete namespace konventix --wait=false >/dev/null
+echo "--- NetworkPolicy: the internal claim port answers the game namespace $NS, not default"
+probe_internal "$NS" 6 || fail "internal claim port not reachable from the game namespace $NS"
+! probe_internal default || fail "internal claim port reachable from namespace default despite the NetworkPolicy"
 
 echo "--- GameBuild $GB -> Verified (webhook build.verified)"
 k apply -f - >/dev/null <<EOF
@@ -319,18 +350,18 @@ wait_for "webhook lease.ready" 60 webhook_event lease.ready "$LEASE"
 expect_status 200 "$(call GET "/v1/leases/$LEASE/credentials" "$ALL_TOKEN")" "credentials"
 [ -n "$(body .rconPassword)" ] || fail "empty rconPassword"
 echo "--- status UI (hack/kind-ui-smoke.sh) while lease $LEASE is Ready"
-LEASE="$LEASE" KUBECTL="$KUBECTL" KIND_CLUSTER="$KIND_CLUSTER" GAMESERVER_NAMESPACE="$NS" RELEASE="$RELEASE" \
+LEASE="$LEASE" KUBECTL="$KUBECTL" KIND_CLUSTER="$KIND_CLUSTER" GAMESERVER_NAMESPACE="$NS" RELEASE_NAMESPACE="$RNS" RELEASE="$RELEASE" \
   "$REPO_ROOT/hack/kind-ui-smoke.sh"
 expect_status 202 "$(call DELETE "/v1/leases/$LEASE" "$LEASES_TOKEN")" "release"
 gone() { [ "$(call GET "/v1/leases/$LEASE" "$LEASES_TOKEN")" = 404 ]; }
 wait_for "lease gone (404)" 90 gone
 wait_for "webhook lease.released" 60 webhook_event lease.released "$LEASE"
 
-if k logs deployment/spawnpoint-controller | grep -iE 'forbidden|cannot (list|watch|get|create)' | head -n 5 >&2; then
+if r logs deployment/spawnpoint-controller | grep -iE 'forbidden|cannot (list|watch|get|create)' | head -n 5 >&2; then
   fail "the controller hit RBAC errors (namespace-scoped Role incomplete?)"
 fi
-if k logs -l app.kubernetes.io/component=api,app.kubernetes.io/instance="$RELEASE" --tail=-1 | grep -iE 'forbidden' | head -n 5 >&2; then
+if r logs -l app.kubernetes.io/component=api,app.kubernetes.io/instance="$RELEASE" --tail=-1 | grep -iE 'forbidden' | head -n 5 >&2; then
   fail "the api hit RBAC errors"
 fi
-echo "OK: chart installed in $NS (release $RELEASE): controller leader, api 2/2 behind Service spawnpoint-api," \
+echo "OK: chart installed in $RNS with game namespace $NS (release $RELEASE): controller leader, api 2/2 behind Service spawnpoint-api," \
   "build -> template -> lease -> release through the Service, webhooks delivered. Remove with: make kind-undeploy"

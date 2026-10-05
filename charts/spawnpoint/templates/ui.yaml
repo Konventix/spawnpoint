@@ -41,7 +41,9 @@ spec:
           command: ["/manager"]
           args:
             - --role=ui
-            - --namespace={{ .Release.Namespace }}
+            # The game namespace; the controller's Lease and the api Deployment are read from the
+            # release namespace ($POD_NAMESPACE).
+            - --namespace={{ include "spawnpoint.gameNamespace" . }}
             # One listener for the pages, /api/ui/summary, /healthz and /readyz.
             - --ui-bind-address=:8080
             - --ui-api-deployment=spawnpoint-api
@@ -52,10 +54,15 @@ spec:
             {{- range $u.extraArgs }}
             - {{ . | quote }}
             {{- end }}
-          {{- with $u.extraEnv }}
           env:
+            # The release namespace (--release-namespace default): controller Lease, api Deployment.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with $u.extraEnv }}
             {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080

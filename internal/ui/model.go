@@ -308,12 +308,12 @@ func collect(ctx context.Context, r client.Reader, cfg Config, now time.Time) (*
 		}
 	}
 	var leader coordinationv1.Lease
-	leaderErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: cfg.LeaderLease}, &leader)
+	leaderErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Release(), Name: cfg.LeaderLease}, &leader)
 	if leaderErr != nil && !apierrors.IsNotFound(leaderErr) {
 		return nil, fmt.Errorf("get Lease %s: %w", cfg.LeaderLease, leaderErr)
 	}
 	var apiDeploy appsv1.Deployment
-	apiErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: cfg.APIDeployment}, &apiDeploy)
+	apiErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Release(), Name: cfg.APIDeployment}, &apiDeploy)
 	if apiErr != nil && !apierrors.IsNotFound(apiErr) {
 		return nil, fmt.Errorf("get Deployment %s: %w", cfg.APIDeployment, apiErr)
 	}

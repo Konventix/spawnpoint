@@ -189,7 +189,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		claim := pod.InitContainers[0]
 		Expect(claim.Name).To(Equal(tokenClaimContainer), "the token comes first")
 		Expect(claim.Image).To(Equal(testSpawnpointImage))
-		Expect(claim.Args).To(ConsistOf("--role="+RoleTokenClaim, "--internal-api-url=http://spawnpoint-api.cs2.svc:8082",
+		Expect(claim.Args).To(ConsistOf("--role="+RoleTokenClaim, "--internal-api-url=http://spawnpoint-api.spawnpoint.svc:8082",
 			"--internal-token-file="+InternalTokenFile, "--steam-token-file="+SteamTokenFile, "--zap-devel=false", "--zap-encoder=json"))
 		Expect(claim.Env).To(ConsistOf(corev1.EnvVar{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"}}}))
@@ -475,7 +475,7 @@ func newTestTemplateReconciler(recorder *events.FakeRecorder) *ServerTemplateRec
 			ServiceIPTimeout: time.Minute,
 			// The pod layout before M8; "runs servers with a claimed Steam token" covers required.
 			SteamToken:       spawnpointv1alpha1.SteamTokenDisabled,
-			InternalAPIURL:   "http://spawnpoint-api.cs2.svc:8082",
+			InternalAPIURL:   "http://spawnpoint-api.spawnpoint.svc:8082",
 			ImagePullSecrets: testPullSecrets,
 			LogArgs:          testLogArgs,
 		},

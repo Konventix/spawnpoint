@@ -54,7 +54,8 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 
 # The Helm chart carries copies of the generated CRDs and RBAC rules (charts/spawnpoint/files/), so
 # it can never drift from the markers: make manifests refreshes them and CI fails on a diff. The
-# chart turns the controller's generated ClusterRole rules into a Role in the release namespace.
+# chart turns the controller's generated ClusterRole rules into a Role in the game namespace
+# (gameNamespace), bound to the ServiceAccount in the release namespace.
 CHART_DIR ?= charts/spawnpoint
 .PHONY: chart-sync
 chart-sync: ## Copy the generated CRDs and RBAC rules into the Helm chart (part of make manifests).
@@ -73,7 +74,7 @@ chart-test: chart-sync kubeconform ## Lint and render the Helm chart (CI fixture
 	@set -e; for f in $(CHART_DIR)/ci/prod-values.yaml $(CHART_DIR)/values-dev.yaml; do \
 		echo "--- $$f"; \
 		$(HELM) lint --strict $(CHART_DIR) -f "$$f"; \
-		$(HELM) template spawnpoint $(CHART_DIR) --namespace cs2 -f "$$f" > "$(CHART_RENDER_DIR)/$$(basename "$$f")"; \
+		$(HELM) template spawnpoint $(CHART_DIR) --namespace spawnpoint -f "$$f" > "$(CHART_RENDER_DIR)/$$(basename "$$f")"; \
 	done
 	@# The upstream schemas have none for CustomResourceDefinition; the CRDs come from controller-gen
 	@# and envtest loads them in make test, test/chart compares them with config/crd/bases. The

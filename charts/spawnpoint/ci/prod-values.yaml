@@ -1,5 +1,7 @@
-# Render fixture for CI (make chart-test): production-like values for cs2 with every optional part
-# switched on. Not a deployment file; the HelmOp in fleet-workloads carries the real values.
+# Render fixture for CI (make chart-test): production-like values (release namespace spawnpoint, game
+# namespace cs2) with every optional part switched on. Not a deployment file; the HelmOp in
+# fleet-workloads carries the real values.
+gameNamespace: cs2
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 imagePullSecrets:

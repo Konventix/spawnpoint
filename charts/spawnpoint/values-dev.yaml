@@ -1,12 +1,16 @@
-# Example values for the dev release in namespace cs2-dev (spec §19 "Dev-Umgebung"), on top of
-# values.yaml. The HelmOp in fleet-workloads carries the real copy (docs/deployment.md).
+# Example values for the dev release in namespace spawnpoint-dev with game namespace cs2-dev (spec §19
+# "Dev-Umgebung", "Namespaces und Rancher-Projekte"), on top of values.yaml. The HelmOp in
+# fleet-workloads carries the real copy (docs/deployment.md).
 
-# The registry is private; the Secret is a GitLab deploy token (read_registry) as dockerconfigjson.
+gameNamespace: cs2-dev
+
+# The registry is private; the Secret is a GitLab deploy token (read_registry) as dockerconfigjson. It
+# must exist in spawnpoint-dev (the chart's pods) and in cs2-dev (verification and game server pods).
 imagePullSecrets:
   - name: spawnpoint-registry-pull
 
 crds:
-  # cs2-dev is the first release in the cluster, so it owns the CRDs until production takes them
+  # The dev release is the first in the cluster, so it owns the CRDs until production takes them
   # over (docs/deployment.md). Set false in the release that does not own them.
   install: true
 
@@ -18,8 +22,9 @@ controller:
     name: cs2-golden
   # Smaller fleets than the LAN.
   fleetMaxReplicas: 4
-  # cs2-dev has no spawnpoint-steam Secret yet: servers start without GSLT. Switch to required once
-  # the key is there (it shares the Steam account with cs2; memos keep the pools apart, spec §5.4).
+  # spawnpoint-dev has no spawnpoint-steam Secret yet: servers start without GSLT. Switch to required
+  # once the key is there (it shares the Steam account with production; memos keep the pools apart,
+  # spec §5.4).
   steamToken: disabled
   leaseRetention: 24h
   webhook:
@@ -53,7 +58,7 @@ api:
     limits:
       memory: 192Mi
 
-# Status page for cs2-dev (docs/ui.md). DNS: spawnpoint-dev.cloud.sxcs.de -> 10.97.142.200 in the
+# Status page for the dev release (docs/ui.md). DNS: spawnpoint-dev.cloud.sxcs.de -> 10.97.142.200 in the
 # internal resolver, like tmt.cloud.sxcs.de.
 ui:
   enabled: true
@@ -61,7 +66,7 @@ ui:
     host: spawnpoint-dev.cloud.sxcs.de
 
 # Builds in cs2-dev are created by hand (kubectl apply of a GameBuild); a second watcher next to the
-# one in cs2 would download app info twice for the same result.
+# production one would download app info twice for the same result.
 versionWatcher:
   enabled: false
 

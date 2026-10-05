@@ -1,6 +1,7 @@
 {{- /* Version watcher (spec §6.4), the chart form of config/version-watcher/: every 5 minutes
 steamcmd prints the app info into an emptyDir, then the Spawnpoint image in role version-watcher
-creates GameBuild <game>-<buildid> if it is new. */ -}}
+creates GameBuild <game>-<buildid> if it is new. The CronJob runs in the release namespace like the
+rest of Spawnpoint; it creates the GameBuild in the game namespace, so its Role is bound there. */ -}}
 {{- with .Values.versionWatcher }}
 {{- if .enabled }}
 {{- $labels := include "spawnpoint.componentLabels" (dict "root" $ "component" "version-watcher") }}
@@ -17,12 +18,13 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 ---
-# The watcher only creates GameBuilds; "get" lets clients tell AlreadyExists apart from Forbidden.
+# The watcher only creates GameBuilds (game namespace); "get" lets clients tell AlreadyExists apart
+# from Forbidden.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: spawnpoint-version-watcher
-  namespace: {{ $.Release.Namespace }}
+  namespace: {{ include "spawnpoint.gameNamespace" $ }}
   labels:
     {{- $labels | nindent 4 }}
 rules:
@@ -34,7 +36,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: spawnpoint-version-watcher
-  namespace: {{ $.Release.Namespace }}
+  namespace: {{ include "spawnpoint.gameNamespace" $ }}
   labels:
     {{- $labels | nindent 4 }}
 roleRef:
@@ -108,7 +110,7 @@ spec:
               command: ["/manager"]
               args:
                 - --role=version-watcher
-                - --namespace={{ $.Release.Namespace }}
+                - --namespace={{ include "spawnpoint.gameNamespace" $ }}
                 - --app-info-file=/work/app_info.txt
                 - --game={{ .game }}
                 - --app-id={{ int .appID }}

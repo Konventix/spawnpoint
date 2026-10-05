@@ -32,14 +32,14 @@ import (
 // controller, and a read-only Role without Secrets.
 func TestUI(t *testing.T) {
 	for name, tc := range map[string]struct {
-		values []string
-		host   string
+		values     []string
+		host, game string
 	}{
-		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint.cloud.sxcs.de"},
-		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-dev.cloud.sxcs.de"},
+		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint.cloud.sxcs.de", "cs2"},
+		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-dev.cloud.sxcs.de", "cs2-dev"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs := render(t, "cs2", tc.values...)
+			objs := render(t, "spawnpoint", tc.values...)
 			var ui, controller appsv1.Deployment
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-ui"), &ui)
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-controller"), &controller)
@@ -52,7 +52,7 @@ func TestUI(t *testing.T) {
 				t.Errorf("ui replicas %d, ServiceAccount %q", *ui.Spec.Replicas, ui.Spec.Template.Spec.ServiceAccountName)
 			}
 			args := strings.Join(c.Args, " ")
-			for _, want := range []string{"--role=ui", "--namespace=cs2", "--ui-bind-address=:8080",
+			for _, want := range []string{"--role=ui", "--namespace=" + tc.game + " ", "--ui-bind-address=:8080",
 				"--ui-api-deployment=spawnpoint-api", "--ui-address-pool-size=41", "--ui-timezone=Europe/Berlin"} {
 				if !strings.Contains(args, want) {
 					t.Errorf("ui args lack %s: %s", want, args)
@@ -69,6 +69,10 @@ func TestUI(t *testing.T) {
 					t.Errorf("ui env %s from a Secret", e.Name)
 				}
 			}
+			// The controller's Lease and the api Deployment are read from the pod's own namespace.
+			if !podNamespaceEnv(c) {
+				t.Errorf("ui lacks POD_NAMESPACE from the Downward API")
+			}
 
 			var svc corev1.Service
 			into(t, mustFind(t, objs, "Service", "spawnpoint-ui"), &svc)
@@ -79,7 +83,7 @@ func TestUI(t *testing.T) {
 
 			checkUIIngress(t, objs, tc.host)
 			checkUINetworkPolicyAndRole(t, objs)
-			if _, ok := find(t, objs, "ClusterRole", "spawnpoint-ui-cs2"); ok {
+			if _, ok := find(t, objs, "ClusterRole", "spawnpoint-ui-spawnpoint"); ok {
 				t.Error("ui has a ClusterRole")
 			}
 		})
@@ -89,13 +93,13 @@ func TestUI(t *testing.T) {
 // ui.enabled=false (values.yaml) renders nothing of the ui; without the ingress or the
 // NetworkPolicies the rest stays.
 func TestUIToggles(t *testing.T) {
-	objs := render(t, "cs2", chartDir+"/ci/prod-values.yaml", writeValues(t, "ui: {enabled: false}"))
+	objs := render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml", writeValues(t, "ui: {enabled: false}"))
 	for _, o := range objs {
 		if strings.HasPrefix(o.Name, "spawnpoint-ui") {
 			t.Errorf("ui.enabled=false renders %s %s", o.Kind, o.Name)
 		}
 	}
-	objs = render(t, "cs2", chartDir+"/ci/prod-values.yaml",
+	objs = render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml",
 		writeValues(t, "ui: {ingress: {enabled: false}}\nnetworkPolicy: {enabled: false}"))
 	mustFind(t, objs, "Deployment", "spawnpoint-ui")
 	mustFind(t, objs, "Service", "spawnpoint-ui")
@@ -143,13 +147,15 @@ func checkUINetworkPolicyAndRole(t *testing.T, objs []object) {
 		t.Errorf("NetworkPolicy ports %+v", p)
 	}
 
-	var role rbacv1.Role
-	into(t, mustFind(t, objs, "Role", "spawnpoint-ui"), &role)
-	for _, tr := range triples(role.Rules) {
-		verb := tr[strings.LastIndex(tr, ":")+1:]
-		if strings.Contains(tr, "secrets") || strings.Contains(tr, "pods") || strings.Contains(tr, "configmaps") ||
-			!slices.Contains([]string{"get", "list", "watch"}, verb) {
-			t.Errorf("ui Role grants %s", tr)
+	for _, name := range []string{"spawnpoint-ui", "spawnpoint-ui-release"} {
+		var role rbacv1.Role
+		into(t, mustFind(t, objs, "Role", name), &role)
+		for _, tr := range triples(role.Rules) {
+			verb := tr[strings.LastIndex(tr, ":")+1:]
+			if strings.Contains(tr, "secrets") || strings.Contains(tr, "pods") || strings.Contains(tr, "configmaps") ||
+				!slices.Contains([]string{"get", "list", "watch"}, verb) {
+				t.Errorf("%s Role grants %s", name, tr)
+			}
 		}
 	}
 }

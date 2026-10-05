@@ -1,6 +1,8 @@
 {{- /* One GrafanaDashboard per files/dashboards/*.json (docs/operations.md). The JSON pins the
 stack's datasource uids (VictoriaMetrics, VictoriaLogs) as defaults of its datasource variables;
-__NAMESPACE__ becomes the release namespace, the default of the namespace variable. A dashboard
+__NAMESPACE__ becomes the release namespace, the default of the namespace variable (Spawnpoint's own
+pods and metrics); __GAME_NAMESPACE__ the game namespace, the default of the game_namespace variable
+(game server, build and verification pods). A dashboard
 edited in the Grafana UI is drift and is reverted on the next resync. The folder is addressed by
 title, so no GrafanaFolder CR owns it. The uids are fixed: one release per Grafana installs them. */ -}}
 {{- if and .Values.monitoring.enabled .Values.monitoring.dashboards.enabled }}
@@ -22,6 +24,6 @@ spec:
     matchLabels:
       {{- toYaml $d.instanceSelector | nindent 6 }}
   json: |
-{{ $.Files.Get $path | replace "__NAMESPACE__" $.Release.Namespace | indent 4 }}
+{{ $.Files.Get $path | replace "__GAME_NAMESPACE__" (include "spawnpoint.gameNamespace" $) | replace "__NAMESPACE__" $.Release.Namespace | indent 4 }}
 {{- end }}
 {{- end }}

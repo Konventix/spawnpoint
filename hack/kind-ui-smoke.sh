@@ -7,7 +7,7 @@
 #     unsafe-inline, X-Frame-Options DENY, Referrer-Policy no-referrer), static assets load,
 #   - read-only: POST/PUT/DELETE answer 405,
 #   - the summary sees the controller leader and the ready api; with LEASE the lease is on /leases,
-#   - no value of any Secret in the namespace (credentials, webhook HMAC secret, GSLTs) and no
+#   - no value of any Secret in either namespace (credentials, webhook HMAC secret, GSLTs) and no
 #     RCON password annotation appears on any page,
 #   - NetworkPolicy: a pod labelled like RKE2's ingress-nginx in kube-system reaches the page,
 #     a pod in default does not (kindnet enforces policies),
@@ -16,7 +16,9 @@ set -euo pipefail
 
 KUBECTL="${KUBECTL:-kubectl}"
 KIND_CLUSTER="${KIND_CLUSTER:-spawnpoint-dev}"
+# The game namespace (what the page shows) and the release namespace (where the ui runs).
 NS="${GAMESERVER_NAMESPACE:-cs2}"
+RNS="${RELEASE_NAMESPACE:-spawnpoint}"
 RELEASE="${RELEASE:-spawnpoint}"
 UI_PORT="${UI_PORT:-18085}"
 LEASE="${LEASE:-}"
@@ -24,6 +26,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
+r() { "$KUBECTL" --context "$CTX" -n "$RNS" "$@"; }
 
 WORK="$(mktemp -d)"
 PF=""
@@ -32,8 +35,8 @@ cleanup() {
   set +e
   if [ "$rc" -ne 0 ]; then
     echo "--- ui state at failure" >&2
-    k get deploy,pods,svc,networkpolicy -l app.kubernetes.io/component=ui -o wide >&2
-    k logs deployment/spawnpoint-ui --tail=30 >&2
+    r get deploy,pods,svc,networkpolicy -l app.kubernetes.io/component=ui -o wide >&2
+    r logs deployment/spawnpoint-ui --tail=30 >&2
   fi
   [ -z "$PF" ] || { kill "$PF" 2>/dev/null; wait "$PF" 2>/dev/null; }
   rm -rf "$WORK"
@@ -58,11 +61,11 @@ wait_for() {
   echo "$what after $(($(date +%s) - start))s"
 }
 
-k get deployment spawnpoint-ui >/dev/null 2>&1 || fail "no Deployment spawnpoint-ui in $NS: run make kind-deploy (values-dev.yaml enables ui)"
-k rollout status deployment/spawnpoint-ui --timeout=120s >/dev/null
+r get deployment spawnpoint-ui >/dev/null 2>&1 || fail "no Deployment spawnpoint-ui in $RNS: run make kind-deploy (values-dev.yaml enables ui)"
+r rollout status deployment/spawnpoint-ui --timeout=120s >/dev/null
 
 echo "--- status UI through a port-forward to Service spawnpoint-ui"
-"$KUBECTL" --context "$CTX" -n "$NS" port-forward svc/spawnpoint-ui "${UI_PORT}:80" >"$WORK/pf.log" 2>&1 &
+"$KUBECTL" --context "$CTX" -n "$RNS" port-forward svc/spawnpoint-ui "${UI_PORT}:80" >"$WORK/pf.log" 2>&1 &
 PF=$!
 UI="http://127.0.0.1:${UI_PORT}"
 wait_for "ui /readyz" 30 curl -sf "$UI/readyz"
@@ -113,8 +116,9 @@ secrets=0
 while IFS= read -r value; do
   [ "${#value}" -ge 8 ] || continue
   secrets=$((secrets + 1))
-  ! grep -qF -- "$value" "$WORK/all-pages" || fail "a Secret value of namespace $NS appears on a page"
-done < <(k get secrets -o json | jq -r '.items[].data // {} | .[]' | while IFS= read -r b64; do printf '%s' "$b64" | base64 -d 2>/dev/null; echo; done)
+  ! grep -qF -- "$value" "$WORK/all-pages" || fail "a Secret value of namespace $NS or $RNS appears on a page"
+done < <({ k get secrets -o json; r get secrets -o json; } | jq -r '.items[].data // {} | .[]' |
+  while IFS= read -r b64; do printf '%s' "$b64" | base64 -d 2>/dev/null; echo; done)
 while IFS= read -r value; do
   [ -z "$value" ] || ! grep -qF -- "$value" "$WORK/all-pages" || fail "an RCON password annotation appears on a page"
 done < <(k get gameservers -o json | jq -r '.items[].metadata.annotations["agones.dev/sdk-rcon-password"] // empty')
@@ -129,7 +133,7 @@ probe() {
   # Output first, then grep: grep -q closing the pipe would kill kubectl (pipefail).
   out="$("$KUBECTL" --context "$CTX" -n "$ns" run "ui-probe-$(date +%s)-$RANDOM" --rm -i --restart=Never \
     --image="${BUSYBOX_IMAGE:-busybox:1.37}" --labels="$labels" -- sh -c \
-    "for i in \$(seq $attempts); do wget -q -T 5 -O- http://spawnpoint-ui.${NS}.svc.cluster.local/healthz && exit 0; sleep 2; done; exit 1" \
+    "for i in \$(seq $attempts); do wget -q -T 5 -O- http://spawnpoint-ui.${RNS}.svc.cluster.local/healthz && exit 0; sleep 2; done; exit 1" \
     2>/dev/null || true)"
   grep -q '^ok' <<<"$out"
 }
@@ -138,7 +142,7 @@ probe kube-system "app.kubernetes.io/name=rke2-ingress-nginx,app.kubernetes.io/c
 ! probe default "app=ui-probe" || fail "ui reachable from namespace default despite the NetworkPolicy"
 ! probe kube-system "app=ui-probe" || fail "ui reachable from an unlabelled pod in kube-system"
 
-if k logs deployment/spawnpoint-ui --tail=-1 | grep -iE 'forbidden|cannot (list|watch|get)' | head -n 5 >&2; then
+if r logs deployment/spawnpoint-ui --tail=-1 | grep -iE 'forbidden|cannot (list|watch|get)' | head -n 5 >&2; then
   fail "the ui hit RBAC errors"
 fi
-echo "OK: status UI in $NS (release $RELEASE): pages, summary, headers, read-only, no secrets, NetworkPolicy"
+echo "OK: status UI in $RNS for game namespace $NS (release $RELEASE): pages, summary, headers, read-only, no secrets, NetworkPolicy"

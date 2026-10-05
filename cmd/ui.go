@@ -42,9 +42,9 @@ func bindUIFlags(fs *flag.FlagSet) *uiOptions {
 	fs.StringVar(&o.BindAddress, "ui-bind-address", ui.DefaultBindAddress,
 		"UI: listen address of the status pages, /api/ui/summary, /healthz and /readyz.")
 	fs.StringVar(&o.Config.LeaderLease, "ui-leader-lease", ui.DefaultLeaderLease,
-		"UI: name of the controller's leader election Lease in --namespace.")
+		"UI: name of the controller's leader election Lease in --release-namespace.")
 	fs.StringVar(&o.Config.APIDeployment, "ui-api-deployment", ui.DefaultAPIDeployment,
-		"UI: name of the api Deployment in --namespace.")
+		"UI: name of the api Deployment in --release-namespace.")
 	fs.IntVar(&o.Config.AddressPoolSize, "ui-address-pool-size", ui.DefaultAddressPoolSize,
 		"UI: number of addresses in the MetalLB pool of the game server Services.")
 	fs.DurationVar(&o.Config.WebhookWindow, "ui-webhook-window", ui.DefaultWebhookWindow,
@@ -55,8 +55,9 @@ func bindUIFlags(fs *flag.FlagSet) *uiOptions {
 	return o
 }
 
-// runUI runs the read-only status page: no leader election, a cache of what the pages show in one
-// namespace (never Secrets, rbac in internal/ui/rbac.go). It returns the process exit code.
+// runUI runs the read-only status page: no leader election, a cache of what the pages show in the
+// game namespace plus the controller's Lease and the api Deployment in the release namespace
+// (never Secrets, rbac in internal/ui/rbac.go). It returns the process exit code.
 func runUI(o uiOptions) int {
 	log := ctrl.Log.WithName("ui")
 	loc, err := time.LoadLocation(o.timeZone)
@@ -106,6 +107,7 @@ func runUI(o uiOptions) int {
 		return 1
 	}
 	log.Info("Starting status UI", "address", o.BindAddress, "namespace", o.Config.Namespace,
+		"releaseNamespace", o.Config.ReleaseNamespace,
 		"timeZone", loc.String(), "addressPoolSize", o.Config.AddressPoolSize)
 	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "UI stopped")

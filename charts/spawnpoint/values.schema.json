@@ -41,6 +41,12 @@
   },
   "properties": {
     "global": {"type": "object"},
+    "gameNamespace": {
+      "type": "string",
+      "description": "Namespace of the CRs and the game servers (cs2, cs2-dev); required, the templates fail without it.",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,

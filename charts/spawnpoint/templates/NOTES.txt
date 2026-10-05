@@ -1,4 +1,5 @@
 Spawnpoint {{ .Chart.AppVersion }} in namespace {{ .Release.Namespace }} (image {{ include "spawnpoint.image" . }}).
+Game namespace (CRs, game servers): {{ include "spawnpoint.gameNamespace" . }}
 
 REST API: http://{{ .Values.api.service.name }}.{{ .Release.Namespace }}.svc.cluster.local{{ if ne (int .Values.api.service.port) 80 }}:{{ .Values.api.service.port }}{{ end }}
 Webhooks: {{ .Values.controller.webhook.url | default "disabled" }}

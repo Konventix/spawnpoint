@@ -1,8 +1,12 @@
-{{- /* RBAC of the ui role, same pattern as rbac.yaml: the rules come from the generated Role
+{{- /* RBAC of the ui role, same pattern as rbac.yaml: the rules come from the generated Roles
 spawnpoint-ui (files/rbac/ui-role.yaml, markers in internal/ui/rbac.go, copied by make chart-sync),
-never written here. Read-only and namespace-scoped; a cluster-scoped rule would be a mistake. */ -}}
+never written here. Read-only and namespace-scoped; a cluster-scoped rule would be a mistake. The
+marker Role for namespace cs2 goes into the game namespace (CRs, GameServers, Fleets, Services,
+events), the one for namespace spawnpoint into the release namespace as spawnpoint-ui-release (the
+controller's Lease and the api Deployment). */ -}}
 {{- if .Values.ui.enabled }}
 {{- $ns := .Release.Namespace }}
+{{- $game := include "spawnpoint.gameNamespace" . }}
 {{- $split := include "spawnpoint.splitRules" (dict "root" $ "file" "files/rbac/ui-role.yaml") | fromYaml }}
 {{- if $split.cluster }}{{- fail "files/rbac/ui-role.yaml has cluster-scoped rules; the ui role must stay namespaced" }}{{- end }}
 apiVersion: v1
@@ -16,30 +20,34 @@ metadata:
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- range $r := list (dict "name" "spawnpoint-ui" "namespace" $game "rules" $split.namespaced) (dict "name" "spawnpoint-ui-release" "namespace" $ns "rules" $split.release) }}
+{{- if $r.rules }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: spawnpoint-ui
-  namespace: {{ $ns }}
+  name: {{ $r.name }}
+  namespace: {{ $r.namespace }}
   labels:
-    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+    {{- include "spawnpoint.componentLabels" (dict "root" $ "component" "ui") | nindent 4 }}
 rules:
-  {{- toYaml $split.namespaced | nindent 2 }}
+  {{- toYaml $r.rules | nindent 2 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: spawnpoint-ui
-  namespace: {{ $ns }}
+  name: {{ $r.name }}
+  namespace: {{ $r.namespace }}
   labels:
-    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+    {{- include "spawnpoint.componentLabels" (dict "root" $ "component" "ui") | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: spawnpoint-ui
+  name: {{ $r.name }}
 subjects:
   - kind: ServiceAccount
     name: spawnpoint-ui
     namespace: {{ $ns }}
+{{- end }}
+{{- end }}
 {{- end }}

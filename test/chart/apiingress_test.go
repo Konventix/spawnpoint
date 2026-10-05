@@ -37,7 +37,7 @@ func TestAPIIngress(t *testing.T) {
 		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-api-dev.cloud.sxcs.de"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs := render(t, "cs2", tc.values...)
+			objs := render(t, "spawnpoint", tc.values...)
 			var ing networkingv1.Ingress
 			into(t, mustFind(t, objs, "Ingress", "spawnpoint-api"), &ing)
 			if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "nginx" ||
@@ -78,7 +78,7 @@ func TestAPIIngress(t *testing.T) {
 	}
 
 	// values.yaml default: no api Ingress and no ingress controller peer.
-	objs := render(t, "cs2", chartDir+"/ci/prod-values.yaml", writeValues(t, "api: {ingress: {enabled: false}}"))
+	objs := render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml", writeValues(t, "api: {ingress: {enabled: false}}"))
 	if _, ok := find(t, objs, "Ingress", "spawnpoint-api"); ok {
 		t.Error("api.ingress.enabled=false renders an Ingress")
 	}

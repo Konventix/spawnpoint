@@ -1,5 +1,15 @@
 {{/* Object names are fixed (spawnpoint-<component>): the Service name is part of the API contract
-(spawnpoint-api.<namespace>.svc.cluster.local) and one release per namespace is the model. */}}
+(spawnpoint-api.<namespace>.svc.cluster.local) and one release per namespace is the model.
+
+Two namespaces (spec §3, §5): the release namespace (.Release.Namespace: spawnpoint, spawnpoint-dev)
+holds Spawnpoint itself (Deployments, Services, Ingresses, NetworkPolicies, monitoring objects, the
+Secrets it consumes, the leader election Lease); the game namespace (gameNamespace: cs2, cs2-dev)
+holds the CRs and everything the controller manages. The generated Roles are bound there. */}}
+
+{{/* The game namespace (gameNamespace, required). */}}
+{{- define "spawnpoint.gameNamespace" -}}
+{{- required "gameNamespace is required: the namespace of the CRs and the game servers (cs2, cs2-dev)" .Values.gameNamespace -}}
+{{- end -}}
 
 {{- define "spawnpoint.labels" -}}
 app.kubernetes.io/name: spawnpoint
@@ -75,16 +85,30 @@ spawnpoint.splitRules moves them into a ClusterRole. Extend when a marker needs 
 - rbac.authorization.k8s.io/clusterrolebindings
 {{- end -}}
 
-{{/* Splits the rules of a generated (Cluster)Role file into namespaced and cluster-scoped rules.
-Input: the path below files/. Output: YAML {namespaced: [...], cluster: [...]}. */}}
+{{/* The marker namespace that stands for the release namespace: a Role controller-gen writes for
+namespace=spawnpoint goes into .Release.Namespace, every other generated rule into the game namespace. */}}
+{{- define "spawnpoint.releaseMarkerNamespace" -}}spawnpoint{{- end -}}
+
+{{/* Splits the rules of a generated (Cluster)Role file into rules for the game namespace
+(namespaced), cluster-scoped rules (cluster) and rules for the release namespace (release: the Role
+documents of marker namespace spawnpoint). Input: the path below files/. Output: YAML
+{namespaced: [...], cluster: [...], release: [...]}. */}}
 {{- define "spawnpoint.splitRules" -}}
-{{- /* controller-gen writes one document per scope (ClusterRole and/or Role); take the rules of all. */ -}}
+{{- /* controller-gen writes one document per scope (ClusterRole and one Role per namespace). */ -}}
 {{- $rules := list -}}
+{{- $release := list -}}
+{{- $releaseMarker := include "spawnpoint.releaseMarkerNamespace" . -}}
 {{- range $raw := regexSplit "(?m)^---\\s*$" (.root.Files.Get .file) -1 -}}
 {{- $d := $raw | fromYaml -}}
-{{- if $d.rules -}}{{- $rules = concat $rules $d.rules -}}{{- end -}}
+{{- if $d.rules -}}
+{{- if and (eq (toString $d.kind) "Role") (eq (toString (dig "metadata" "namespace" "" $d)) $releaseMarker) -}}
+{{- $release = concat $release $d.rules -}}
+{{- else -}}
+{{- $rules = concat $rules $d.rules -}}
 {{- end -}}
-{{- if not $rules -}}{{- fail (printf "%s has no rules; run make manifests" .file) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or $rules $release) -}}{{- fail (printf "%s has no rules; run make manifests" .file) -}}{{- end -}}
 {{- $doc := dict "rules" $rules -}}
 {{- $clusterScoped := include "spawnpoint.clusterScopedResources" . | fromYamlArray -}}
 {{- $namespaced := list -}}
@@ -102,5 +126,5 @@ Input: the path below files/. Output: YAML {namespaced: [...], cluster: [...]}. 
 {{- if $nsRes -}}{{- $namespaced = append $namespaced (merge (dict "resources" $nsRes) (omit $rule "resources")) -}}{{- end -}}
 {{- if $clRes -}}{{- $cluster = append $cluster (merge (dict "resources" $clRes) (omit $rule "resources")) -}}{{- end -}}
 {{- end -}}
-{{- toYaml (dict "namespaced" $namespaced "cluster" $cluster) -}}
+{{- toYaml (dict "namespaced" $namespaced "cluster" $cluster "release" $release) -}}
 {{- end -}}

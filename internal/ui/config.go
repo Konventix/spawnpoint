@@ -15,9 +15,10 @@ limitations under the License.
 */
 
 // Package ui is the read-only status page of Spawnpoint (role ui, spec §13 "Status-Oberfläche"):
-// server-rendered HTML over the informer cache of one namespace, plus /api/ui/summary as JSON. It
-// reads the four CRDs, Agones GameServers and Fleets, the per-GameServer Services, the controller's
-// leader election Lease, the api Deployment and WebhookGaveUp events; never Secrets.
+// server-rendered HTML over an informer cache, plus /api/ui/summary as JSON. From the game namespace
+// it reads the four CRDs, Agones GameServers and Fleets, the per-GameServer Services and
+// WebhookGaveUp events; from the release namespace (where Spawnpoint runs) only the controller's
+// leader election Lease and the api Deployment; never Secrets.
 package ui
 
 import (
@@ -62,11 +63,14 @@ const (
 
 // Config is what the page shows and how it judges health.
 type Config struct {
-	// Namespace of the Spawnpoint resources.
+	// Namespace is the game namespace: the Spawnpoint resources and what the controller manages.
 	Namespace string
-	// LeaderLease is the name of the controller's leader election Lease in Namespace.
+	// ReleaseNamespace is where Spawnpoint itself runs (controller Lease, api Deployment). Empty
+	// means Namespace.
+	ReleaseNamespace string
+	// LeaderLease is the name of the controller's leader election Lease in ReleaseNamespace.
 	LeaderLease string
-	// APIDeployment is the name of the api Deployment in Namespace.
+	// APIDeployment is the name of the api Deployment in ReleaseNamespace.
 	APIDeployment string
 	// AddressPoolSize is the number of addresses in the MetalLB pool of the game servers.
 	AddressPoolSize int
@@ -93,6 +97,14 @@ func DefaultConfig(ns string) Config {
 		Location:        loc,
 		Refresh:         DefaultRefresh,
 	}
+}
+
+// Release returns the release namespace: ReleaseNamespace, or Namespace if that is empty.
+func (c Config) Release() string {
+	if c.ReleaseNamespace != "" {
+		return c.ReleaseNamespace
+	}
+	return c.Namespace
 }
 
 // Validate checks the configuration.
@@ -153,13 +165,18 @@ func StripCached(obj any) (any, error) {
 	return obj, nil
 }
 
-// CacheOptions is the informer cache of the ui role: namespace cfg.Namespace only, StripCached on
-// every object, and for the shared kinds only what the page needs: the per-GameServer Services, the
-// leader election Lease, the api Deployment and the WebhookGaveUp events (not every Agones event of
-// the namespace). Secrets are not in WatchedObjects and the RBAC has none.
+// CacheOptions is the informer cache of the ui role: the game namespace cfg.Namespace, StripCached on
+// every object, and for the shared kinds only what the page needs: the per-GameServer Services and
+// the WebhookGaveUp events (not every Agones event of the namespace). The leader election Lease and
+// the api Deployment are cached by name in the release namespace only, so the role needs no Lease or
+// Deployment access in the game namespace and nothing else in the release namespace. Secrets are not
+// in WatchedObjects and the RBAC has none.
 func CacheOptions(cfg Config) cache.Options {
 	byName := func(name string) cache.ByObject {
-		return cache.ByObject{Field: fields.OneTermEqualSelector("metadata.name", name)}
+		return cache.ByObject{
+			Namespaces: map[string]cache.Config{cfg.Release(): {}},
+			Field:      fields.OneTermEqualSelector("metadata.name", name),
+		}
 	}
 	return cache.Options{
 		DefaultNamespaces: map[string]cache.Config{cfg.Namespace: {}},

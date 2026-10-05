@@ -154,6 +154,13 @@ func gameServer(t *testing.T, ns, name, tpl, buildName string, state agonesv1.Ga
 // seed creates one of everything the pages show in ns, plus the Secrets they must never show.
 func seed(t *testing.T, ns string, now time.Time) {
 	t.Helper()
+	seedIn(t, ns, ns, now)
+}
+
+// seedIn fills game namespace ns and puts the controller's Lease and the api Deployment into the
+// release namespace rel.
+func seedIn(t *testing.T, ns, rel string, now time.Time) {
+	t.Helper()
 	build(t, ns, "100", spawnpointv1alpha1.GameBuildPhaseVerified, now.Add(-48*time.Hour))
 	build(t, ns, "200", spawnpointv1alpha1.GameBuildPhaseVerified, now.Add(-2*time.Hour))
 	build(t, ns, "300", spawnpointv1alpha1.GameBuildPhaseDownloading, now.Add(-3*time.Minute))
@@ -248,13 +255,13 @@ func seed(t *testing.T, ns string, now time.Time) {
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}})
 
 	create(t, &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultLeaderLease, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: DefaultLeaderLease, Namespace: rel},
 		Spec: coordinationv1.LeaseSpec{HolderIdentity: new("spawnpoint-controller-7d9f-x2x_5b6c"),
 			LeaseDurationSeconds: new(int32(15)), RenewTime: &metav1.MicroTime{Time: now.Add(-3 * time.Second)}},
 	})
 	labels := map[string]string{"app": "api"}
 	deploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultAPIDeployment, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: DefaultAPIDeployment, Namespace: rel},
 		Spec: appsv1.DeploymentSpec{Replicas: new(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "spawnpoint:test"}}}}},
@@ -287,8 +294,13 @@ type harness struct {
 
 func newHarness(t *testing.T, ns string, reader client.Reader, now time.Time) *harness {
 	t.Helper()
+	return newHarnessWith(t, DefaultConfig(ns), reader, now)
+}
+
+func newHarnessWith(t *testing.T, cfg Config, reader client.Reader, now time.Time) *harness {
+	t.Helper()
 	rec := &recordingReader{Reader: reader}
-	s := &Server{Reader: rec, Config: DefaultConfig(ns), Now: func() time.Time { return now }}
+	s := &Server{Reader: rec, Config: cfg, Now: func() time.Time { return now }}
 	h, err := s.Handler()
 	if err != nil {
 		t.Fatal(err)
@@ -559,13 +571,23 @@ func TestSecretGuard(t *testing.T) {
 	}
 }
 
-// The cache of the ui role (CacheOptions, as cmd/ui.go builds it): field and label selectors work
-// against a real API server, and the RCON password never reaches the cache.
+// The cache of the ui role (CacheOptions, as cmd/ui.go builds it) in the deployed layout: game
+// objects in the game namespace, the controller's Lease and the api Deployment in the release
+// namespace. Field and label selectors work against a real API server, the RCON password never
+// reaches the cache, and of the release namespace only the Lease and the Deployment are cached.
 func TestCache(t *testing.T) {
-	ns := newNamespace(t)
+	ns, rel := newNamespace(t), newNamespace(t)
 	now := time.Now().Truncate(time.Second)
-	seed(t, ns, now)
+	seedIn(t, ns, rel, now)
+	// Decoys: a Lease of the same name in the game namespace, a CR in the release namespace. The
+	// cache must pick up neither.
+	create(t, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: DefaultLeaderLease, Namespace: ns}})
+	create(t, &spawnpointv1alpha1.GameBuild{
+		ObjectMeta: metav1.ObjectMeta{Name: "cs2-999", Namespace: rel},
+		Spec:       spawnpointv1alpha1.GameBuildSpec{Game: spawnpointv1alpha1.GameCS2, SteamAppID: 730, Branch: "public", BuildID: "999"},
+	})
 	cfg := DefaultConfig(ns)
+	cfg.ReleaseNamespace = rel
 	opts := CacheOptions(cfg)
 	opts.Scheme = testScheme
 	c, err := cache.New(restCfg, opts)
@@ -612,7 +634,21 @@ func TestCache(t *testing.T) {
 		}
 	}
 
-	h := newHarness(t, ns, c, now)
+	var leases coordinationv1.LeaseList
+	if err := c.List(cctx, &leases); err != nil || len(leases.Items) != 1 || leases.Items[0].Namespace != rel {
+		t.Errorf("cached Leases %v (%v), want only the leader Lease in the release namespace", leases.Items, err)
+	}
+	var builds spawnpointv1alpha1.GameBuildList
+	if err := c.List(cctx, &builds); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range builds.Items {
+		if b.Namespace != ns {
+			t.Errorf("cached GameBuild %s/%s outside the game namespace", b.Namespace, b.Name)
+		}
+	}
+
+	h := newHarnessWith(t, cfg, c, now)
 	for _, p := range append(pages, struct{ Path, Name, Title string }{"/api/ui/summary", "", ""}) {
 		code, _, body := h.get(http.MethodGet, p.Path)
 		if code != http.StatusOK {
