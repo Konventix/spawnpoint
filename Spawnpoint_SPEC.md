@@ -573,7 +573,7 @@ Die internen Endpunkte sind nur aus dem Spiel-Namespace der CS2-Pods erreichbar 
 
 Festlegungen Token-Claim:
 
-* Token: projiziertes ServiceAccount-Token mit Audience `spawnpoint-internal`, geprüft per `TokenReview` für diese Audience. Verlangt werden der konfigurierte ServiceAccount der Gameserver-Pods in `cs2` und ein an einen Pod gebundenes Token (`authentication.kubernetes.io/pod-name` und `pod-uid`), dessen Pod mit dieser UID noch existiert und zu einem GameServer gehört.
+* Token: projiziertes ServiceAccount-Token mit Audience `spawnpoint-internal`, geprüft per `TokenReview` für diese Audience; `status.audiences` der Antwort muss sie enthalten (eine leere Liste genügt nicht: 401). Verlangt werden der konfigurierte ServiceAccount der Gameserver-Pods in `cs2` und ein an einen Pod gebundenes Token (`authentication.kubernetes.io/pod-name` und `pod-uid`), dessen Pod mit dieser UID noch existiert und zu einem GameServer gehört.
 * Body `{"gameServer": "<name>"}`, Name per Downward API (`metadata.name`, bei Agones gleich dem GameServer-Namen). Er muss dem Pod-Namen aus dem Token entsprechen, sonst 403 (`game-server-mismatch`). So kann ein Pod nur für sich selbst ein Token holen.
 * Antwort 200 mit `gameServer`, `account`, `appId`, `token`, beim ersten und bei jedem weiteren Claim desselben GameServers gleich. `Cache-Control: no-store`, der Response-Body wird nie geloggt.
 * Kein freier Account und keiner erzeugbar (Pool leer, Steam nicht erreichbar): 503 mit `Retry-After` (`token-pool-exhausted`). GameServer unbekannt: 404. Ungültiges Token: 401.

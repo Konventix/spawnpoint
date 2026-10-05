@@ -591,3 +591,42 @@ func TestPodOfAnEarlierGameServer(t *testing.T) {
 		t.Fatal("the pod of the earlier GameServer stored the new GameServer's RCON password")
 	}
 }
+
+// audienceReviewer authenticates every token as the pod's game server ServiceAccount, but with the
+// given status.audiences.
+type audienceReviewer struct {
+	pod       *corev1.Pod
+	audiences []string
+}
+
+func (r audienceReviewer) Review(context.Context, string, []string) (*authenticationv1.TokenReviewStatus, error) {
+	return &authenticationv1.TokenReviewStatus{
+		Authenticated: true,
+		Audiences:     r.audiences,
+		User: authenticationv1.UserInfo{
+			Username: "system:serviceaccount:" + testNamespace + ":" + testGameServerSA,
+			Extra: map[string]authenticationv1.ExtraValue{
+				extraPodName: {r.pod.Name},
+				extraPodUID:  {string(r.pod.UID)},
+			},
+		},
+	}, nil
+}
+
+// TestClaimRequiresTheReviewedAudience: a TokenReview that authenticates the token but does not
+// confirm the configured audience (empty or other audiences) is 401.
+func TestClaimRequiresTheReviewedAudience(t *testing.T) {
+	cleanPool(t)
+	pod := createGameServerPod(t, "gs-audience", testGameServerSA)
+	createPoolAccount(t, "gslt-730-0301", "TOKENAUDIENCE", spawnpointv1alpha1.SteamAccountPhaseFree, "")
+	for _, audiences := range [][]string{nil, {"kubernetes"}} {
+		h := newInternalHarness(t, func(s *InternalServer) { s.Reviewer = audienceReviewer{pod: pod, audiences: audiences} })
+		expectInternal(t, h.claim("any-token", claimBody(pod.Name)), http.StatusUnauthorized, "about:blank")
+	}
+	if got := getAccount(t, "gslt-730-0301"); got.Status.AssignedTo != "" {
+		t.Fatalf("a token without the audience got the account")
+	}
+	// With the audience confirmed the same review is accepted.
+	h := newInternalHarness(t, func(s *InternalServer) { s.Reviewer = audienceReviewer{pod: pod, audiences: []string{testAudience}} })
+	expectInternal(t, h.claim("any-token", claimBody(pod.Name)), http.StatusOK, "")
+}
