@@ -128,10 +128,11 @@ build:image:
         docker push "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG"
       fi
 
-# kind inside the dind service of the VM runner (docs/ci.md): kind-up, kind-smoke, then the Go e2e
+# kind inside the dind service of the VM runner (docs/ci.md): kind-up, kind-smoke, kind-deploy (the
+# Helm chart flow through the in-cluster Service), then the Go e2e
 # suite (builds the manager image, loads it into kind, deploys it, scrapes the metrics endpoint).
 # KIND_API_SERVER_HOST makes hack/kind-up.sh expose the API server on the dind service hostname.
-# About 15 minutes cold. Green on vm-gitlab-runner-3-alpha; the ct-* LXC runners are not used.
+# About 21 minutes cold. Green on vm-gitlab-runner-3-alpha; the ct-* LXC runners are not used.
 # Manual: it is long and needs a VM runner; play it on MRs that touch controllers, chart or hack/kind-*.
 e2e:
   stage: e2e
@@ -143,22 +144,29 @@ e2e:
     KUBECTL_VERSION: v1.35.7
     DOCKER_CLI_VERSION: 29.1.4
     BUILDX_VERSION: v0.30.1
+    JQ_VERSION: 1.8.1
   before_script:
     - !reference [.go-cache, before_script]
     - curl -sSLf "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
     - curl -sSLf "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
     # BuildKit: the legacy builder drops ./cmd through the Dockerfile's .dockerignore ("**" + "!**/*.go").
     - mkdir -p /usr/local/lib/docker/cli-plugins && curl -sSLfo /usr/local/lib/docker/cli-plugins/docker-buildx "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-amd64" && chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
+    # hack/kind-deploy.sh and kind-ui-smoke.sh parse the API's JSON with jq (not in the golang image).
+    - curl -sSLfo /usr/local/bin/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-amd64" && chmod +x /usr/local/bin/jq
     - curl -sSLfo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" && chmod +x /usr/local/bin/kubectl
   script:
     - docker version --format '{{.Server.Version}}' && nproc && free -m && df -h /
     - make kind-up kind-smoke
+    # The full chart flow first, then remove the release and CRDs so the kubebuilder suite starts clean.
+    - make kind-deploy
+    - make kind-undeploy
     - make test-e2e
   after_script:
+    - make kind-undeploy || true
     - make kind-down || true
     - !reference [.go-cache, after_script]
   # Automatic when code that affects the deployment changes (MRs and main), manual otherwise.
-  # allow_failure until it has a track record (~15 min on the VM runner, docs/ci.md).
+  # allow_failure until it has a track record (~21 min on the VM runner, docs/ci.md).
   rules:
     - if: $CI_COMMIT_TAG
       when: never
