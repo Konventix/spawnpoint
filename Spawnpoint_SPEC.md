@@ -73,6 +73,7 @@ Komponenten:
 |Komponente|Aufgabe|
 |-|-|
 |API (Rolle `api`)|REST-Fassade, legt CRs an und liest sie. Kein eigener Zustand. Mehrfach skalierbar. Dazu interne Endpunkte für Pods (Token-Claim).|
+|Status-Oberfläche (Rolle `ui`)|Nur lesende Statusseite für das LAN-Orga-Team (Abschnitt 13.1). Kein eigener Zustand, liest keine Secrets.|
 |Controller (Rolle `controller`)|Reconciler für `ServerLease`, `ServerTemplate`, `GameBuild`, `SteamServerAccount`. Leader-Election. Einziger Halter des Steam-Web-API-Keys.|
 |Sidecar|Läuft im CS2-Pod. Agones-SDK (`Ready`, `Health`), RCON-Bereitschaftsprüfung, Credentials.|
 |initContainer `token-claim`|Läuft im CS2-Pod vor dem Server. Holt beim internen API-Endpunkt ein GSLT und legt es für `pre.sh` ab.|
@@ -494,7 +495,7 @@ Flags der Rolle `controller` (M8):
 
 Basis: `/v1`, JSON, Fehler als `application/problem+json` (RFC 9457, `type` als stabile URI `https://spawnpoint.sxcs.de/problems/<name>` oder `about:blank`). Auth: Bearer-JWT (OIDC-Client-Credentials über Authentik) mit Scopes, außer `/healthz` und `/readyz`. Vertrag: `api/openapi/spawnpoint.yaml` (OpenAPI 3.0.3, Version 0.2.1, Git-Tag `api-v0.2.1`; 0.2.1 begrenzt nur die Webhook-Wiederholungen, siehe „Umsetzung (M7)“), intern `api/openapi/internal.yaml`. Leitfaden für die Konventix-Seite: `docs/konventix-integration.md`.
 
-Erreichbarkeit: nur clusterintern unter `http://spawnpoint-api.cs2.svc.cluster.local` (Service im Namespace `cs2`, kein Ingress). Konventix läuft im selben Cluster im Namespace `konventix`. Für die Client-Entwicklung ist in der OpenAPI-Datei zusätzlich ein lokaler Prism-Mock (`http://localhost:4010`) als Server eingetragen.
+Erreichbarkeit (05.10.2026): clusterintern unter `http://spawnpoint-api.cs2.svc.cluster.local` (Service im Namespace `cs2`) und zusätzlich über den internen Ingress (Klasse `nginx`, 10.97.142.200, nur Clients aus 10.0.0.0/8) unter `https://spawnpoint-api.cloud.sxcs.de` (cs2-dev: `spawnpoint-api-dev.cloud.sxcs.de`), weil Konventix den clusterinternen Service nicht erreicht. Der Ingress leitet nur das Pfadpräfix `/v1` weiter; `/metrics`, `/healthz` und `/readyz` (gleicher Port, ohne Auth) und die internen Endpunkte (eigener Port) sind darüber nicht erreichbar. Die Authentifizierung bleibt unverändert (Bearer-JWT von Authentik). Chart: `api.ingress`, DNS-Eintrag im internen Resolver wie bei TMT2 (`docs/deployment.md`). Für die Client-Entwicklung ist in der OpenAPI-Datei zusätzlich ein lokaler Prism-Mock (`http://localhost:4010`) als Server eingetragen.
 
 |Methode|Pfad|Zweck|Scope|
 |-|-|-|-|
@@ -721,7 +722,7 @@ TMT2 steuert den Server per RCON und registriert selbst seine Log-Adresse (`loga
 * Steam-Web-API-Key nur in Vault und nur im Controller. Pods sehen ausschließlich ihr eigenes GSLT (Claim nur für den eigenen Pod, geprüft per `TokenReview`, Abschnitt 7).
 * Einzige clusterweite Berechtigung der API: `tokenreviews` create (Abschnitt 7). Der interne Port (`--internal-bind-address`) ist per NetworkPolicy nur aus den Gameserver-Pods in `cs2` erreichbar.
 * Eigenes Steam-Konto des Vereins, nicht persönlich: nicht eingeschränkt, Telefonnummer hinterlegt, CS2 in der Bibliothek. Wird ein Server-Account gebannt, kann der Spielzugang des Kontos eingeschränkt werden, deshalb die Trennung vom persönlichen Konto.
-* NetworkPolicies (im Namespace `cs2` gibt es derzeit keine; TMT2 läuft im selben Namespace): TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Zugriff auf die Spawnpoint-API (nur `Service`, kein Ingress) nur aus dem Namespace `konventix`.
+* NetworkPolicies (im Namespace `cs2` gibt es derzeit keine; TMT2 läuft im selben Namespace): TMT2 → CS2-Pods (RCON, TCP Game-Port), CS2-Pods → TMT2 (HTTP 8080), Zugriff auf die Spawnpoint-API über den `Service` nur aus dem Namespace `konventix`, über den internen Ingress (nur `/v1`, Whitelist 10.0.0.0/8) nur von den Pods des internen ingress-nginx (`kube-system`, `app.kubernetes.io/name=rke2-ingress-nginx`); Authentifizierung in beiden Fällen per Authentik-JWT. Die Status-Oberfläche (13.1) ist ebenfalls nur über den internen Ingress erreichbar und hat keinen eigenen Login.
 * RBAC des Controllers minimal (eigene CRDs, Agones-Ressourcen, Jobs, VolumeSnapshots, PVCs und Secrets im eigenen Namespace).
 * Agentic Coding: Agent arbeitet gegen kind oder einen Dev-Namespace mit eng begrenztem kubeconfig, nie gegen den produktiven Cluster.
 
@@ -740,6 +741,16 @@ Metriken (zusätzlich zu controller-runtime):
 * `spawnpoint\_steam\_api\_errors\_total{method}`
 
 Alerts: Build-Abweichung länger als X Minuten, keine Ready-Server, Lease in `Failed`, kein freier Steam-Account, Fehler der Steam API.
+
+### 13.1 Status-Oberfläche
+
+Eine kleine, nur lesende Weboberfläche (Rolle `ui`, `--role=ui`) zeigt dem Orga-Team an der LAN-Theke und auf dem Handy, ob Spawnpoint gesund ist. Sie ersetzt keine Metriken und Dashboards, funktioniert aber auch, wenn das Monitoring ausfällt, weil sie ihre Ampel nur aus Cluster-Objekten ableitet.
+
+* **Seiten:** Übersicht (Ampel plus Zähler), Server (GameServer mit Zustand, öffentlicher Adresse, Build, Lease und Lease-Labels wie `konventix.match-id`, Alter, Node), Leases (ID, Phase, Template, Endpoint, Labels, `allocatedAt`, Countdown bis `expiresAt`, `notifiedPhase`; Filter `?phase=` mit Phase oder `active`), Builds (Phasen, `reportedVersion`, Zeiten, welches Template welchen Build nutzt) und Steam-Pool (Account, Phase, `assignedTo`). Dazu `GET /api/ui/summary` als JSON (intern, nicht Teil des API-Vertrags) für LAN-Statusbildschirme.
+* **Ampel** (schlechtester Einzelwert gewinnt): Rot, wenn die Leader-Lease des Controllers fehlt oder nicht erneuert wird, kein api-Pod bereit ist, kein Template mit Puffer (`bufferSize > 0`) einen Ready-Server hat oder ein Template `PoolExhausted` meldet. Gelb, wenn nur ein Teil der api-Pods bereit ist, einzelne Templates mit Puffer keinen Ready-Server haben, der Steam-Pool Accounts hat, aber keinen freien (oder einen `Failed`), ein Template mit `buildPolicy: auto` nicht den neuesten `Verified`-Build fährt, ein Template keinen aktiven Build hat, der neueste Build `Failed` ist, in der letzten Stunde ein `WebhookGaveUp`-Event auftrat oder mindestens 90 % des MetalLB-Pools belegt sind. Ein laufender Build ist kein Fehler.
+* **Technik:** Server-seitig gerenderte Go-Templates mit eingebetteten Assets (`go:embed`), kein JS-Framework, keine externen Fonts oder CDNs (funktioniert offline im LAN), helles und dunkles Schema per `prefers-color-scheme`. Ein kleines Skript lädt die Seite alle 10 s neu (`--ui-refresh`) und zählt Countdowns sekündlich herunter; ohne JavaScript greift ein Meta-Refresh. Zeiten stehen in `Europe/Berlin` (`--ui-timezone`, serverseitig), relative Angaben („in 1h 20m“) rechnet das Skript gegen die Serveruhr.
+* **Sicherheit:** Nur `GET`/`HEAD` (sonst 405), kein Login in der Anwendung. Schutz durch den internen Ingress (Klasse `nginx`, Whitelist 10.0.0.0/8) und eine NetworkPolicy, die nur die Pods des internen ingress-nginx zulässt. Header: CSP `default-src 'self'` ohne `unsafe-inline`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`. Eigene Role `spawnpoint-ui` (aus den Markern in `internal/ui/rbac.go`), nur `get`/`list`/`watch` auf die vier CRDs, GameServer, Fleets, Services, Leases (`coordination.k8s.io`), Deployments und Events (`events.k8s.io`), **keine Secrets**. Der Cache verwirft die Annotation `agones.dev/sdk-rcon-password` und die Pod-Templates, bevor er Objekte speichert; Tokens, Credentials und RCON-Passwörter erscheinen nie. Authentik-Forward-Auth lässt sich später per Ingress-Annotationen ergänzen (`docs/ui.md`).
+* **Deployment:** Chart-Werte `ui.*` (`ui.enabled` Default aus, cs2-dev an), Host `spawnpoint.cloud.sxcs.de` bzw. `spawnpoint-dev.cloud.sxcs.de`; der interne DNS-Resolver braucht den Eintrag auf 10.97.142.200 wie bei TMT2.
 
 ## 14\. Meilensteine
 
@@ -835,7 +846,7 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 
 * ~~RCON-Passwort pro Server~~ (05.10.2026): PoC-Variante. Ein initContainer erzeugt das Passwort in ein gemeinsames `emptyDir`, der `entry.sh`-Patch liest es als `CS2\_RCONPW` (umgesetzt in M5, Abschnitt 9), der Sidecar setzt es per Agones-SDK als Annotation am GameServer, der Lease-Reconciler übernimmt es ins Credentials-Secret. Die interne Endpunkt-Variante bleibt Option für später.
 * ~~CSTV-Port~~ (05.10.2026): `27020/UDP` kommt in den Service pro GameServer (Abschnitt 6.2).
-* ~~Konventix im Cluster~~ (05.10.2026): Konventix läuft im selben Cluster (Namespace `konventix`). Die Spawnpoint-API bekommt zunächst nur einen internen `Service`, keinen Ingress; Webhooks gehen clusterintern an den Konventix-Service.
+* ~~Konventix im Cluster~~ (05.10.2026): Konventix läuft im selben Cluster (Namespace `konventix`). Die Spawnpoint-API bekommt zunächst nur einen internen `Service`, keinen Ingress; Webhooks gehen clusterintern an den Konventix-Service. Nachtrag 05.10.2026: Konventix erreicht den Service nicht, die API bekommt zusätzlich einen Ingress auf dem internen Ingress-Controller (nur `/v1`, Abschnitt 7).
 * ~~Steam-Web-API-Key~~ (05.10.2026): Der Key, den Konventix bereits nutzt, wird wiederverwendet: OpenBAO `rke2/prod/workloads/konventix/social`, Feld `STEAM\_API\_KEY`. Umgesetzt (05.10.2026): ESO-Identität `eso-cs2`/Policy `rke2-eso-cs2` in `kubernetes/openbao-config` (MR !4, liest `workloads/spawnpoint/*` und `workloads/konventix/social`), ClusterSecretStore `openbao-cs2` und ExternalSecret `spawnpoint-steam` (nur Schlüssel `STEAM\_API\_KEY`) in `kubernetes/fleet-workloads` `apps/spawnpoint/`. Der Controller liest das Secret `spawnpoint-steam` (M8). Die Game-Server-Accounts entstehen damit unter dem Steam-Konto, dem dieser Key gehört; die Anforderungen aus Abschnitt 12 (nicht eingeschränkt, CS2 in der Bibliothek, Bann-Risiko) gelten für dieses Konto.
 * ~~Aufräumen im Cluster~~ (05.10.2026): Secret `allocator-client.default` im Namespace `cs2` wird gelöscht (vom Betreiber).
 * ~~Image-Pinning~~ (05.10.2026): `joedwards32/cs2` wird per Digest gepinnt, Ausgangspunkt ist der Digest, den der Prototyp-Fleet ausführt.
