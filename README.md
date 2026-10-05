@@ -5,6 +5,7 @@ SXLAN RKE2 cluster. Konventix sees a provider with leases, TTLs and events; Agon
 Steam GSLTs stay behind it.
 
 - Design and milestones: [`Spawnpoint_SPEC.md`](Spawnpoint_SPEC.md) (German)
+- Running it at a LAN event (capacity, checklists, incident cheat-sheet): [`docs/lan-runbook.md`](docs/lan-runbook.md)
 - Rules for agentic development: [`CLAUDE.md`](CLAUDE.md), kubebuilder conventions in [`AGENTS.md`](AGENTS.md)
 
 ## Development

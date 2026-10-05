@@ -13,6 +13,9 @@ watcher) and with them its metrics, alerts and monitoring objects are in the **r
 **game namespace** (`cs2`, `cs2-dev`). Below, `kubectl -n spawnpoint` is for Spawnpoint's pods and
 `kubectl -n cs2` for the CRs and game servers.
 
+For the event itself (capacity, checklists before, during and after, incident cheat-sheet) see
+[lan-runbook.md](lan-runbook.md).
+
 ## 1. Switching it on
 
 `monitoring` is off by default because its objects need the VictoriaMetrics operator and
