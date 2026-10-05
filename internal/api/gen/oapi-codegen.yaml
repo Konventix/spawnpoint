@@ -1,0 +1,8 @@
+# oapi-codegen configuration for the public REST API (spec §7). `make generate-api` runs it; the
+# generated file is never edited by hand.
+package: gen
+output: internal/api/gen/spawnpoint.gen.go
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true

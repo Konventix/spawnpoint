@@ -51,6 +51,7 @@ import (
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
@@ -105,7 +106,8 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	var role, namespace string
 	flag.StringVar(&role, "role", roleController,
-		"What this process runs: "+roleController+" (the manager), "+roleVersionWatcher+" (one version check, spec §6.4), "+
+		"What this process runs: "+roleController+" (the manager), "+roleAPI+" (the REST API, spec §7), "+
+			roleVersionWatcher+" (one version check, spec §6.4), "+
 			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3), "+
 			controller.RoleRCONInit+" (RCON password init container of a game server pod, spec §9), "+
 			controller.RoleSidecar+" (Agones SDK sidecar of a game server pod, spec §9) or "+
@@ -192,6 +194,22 @@ func main() {
 	flag.StringVar(&game, "game", string(spawnpointv1alpha1.GameCS2), "Version watcher: game of the GameBuild.")
 	flag.IntVar(&appID, "app-id", 730, "Version watcher: Steam app ID.")
 	flag.StringVar(&watchOpts.Branch, "branch", "public", "Version watcher: Steam branch to follow.")
+	var apiOpts apiOptions
+	flag.StringVar(&apiOpts.BindAddress, "api-bind-address", ":8080",
+		"API: listen address of the REST API, /healthz, /readyz and /metrics.")
+	flag.StringVar(&apiOpts.IssuerURL, "oidc-issuer-url", "",
+		"API: OIDC issuer (Authentik application) whose discovery document and JWKS validate bearer tokens.")
+	flag.StringVar(&apiOpts.Audience, "oidc-audience", "",
+		"API: value the aud claim of a token must contain (client id of the Authentik provider for Spawnpoint).")
+	var webhookCfg notify.Config
+	var webhookSecretFile string
+	flag.StringVar(&webhookCfg.URL, "webhook-url", "",
+		"Controller: URL that receives the lease.* and build.* events (spec §7). Empty disables webhooks.")
+	flag.StringVar(&webhookSecretFile, "webhook-secret-file", "",
+		"Controller: file with the HMAC secret of the webhook signature. Default: $"+notify.SecretEnv+".")
+	flag.DurationVar(&webhookCfg.GiveUp, "webhook-give-up", notify.DefaultGiveUp,
+		"Controller: how long after a phase transition its webhook is retried before Spawnpoint gives up "+
+			"(Warning event WebhookGaveUp, metric spawnpoint_webhook_failures_total).")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -202,6 +220,9 @@ func main() {
 
 	switch role {
 	case roleController:
+	case roleAPI:
+		apiOpts.Namespace = namespace
+		os.Exit(runAPI(apiOpts))
 	case controller.RoleBuildVerifier:
 		verifierOpts.Password = os.Getenv(verifier.PasswordEnv)
 		os.Exit(runBuildVerifier(verifierOpts, terminationLog))
@@ -254,6 +275,22 @@ func main() {
 	if err := fleetCfg.Validate(); err != nil {
 		setupLog.Error(err, "Invalid fleet configuration")
 		os.Exit(2)
+	}
+	if webhookCfg.URL != "" {
+		if webhookCfg.Secret, err = notify.LoadSecret(webhookSecretFile); err != nil {
+			setupLog.Error(err, "Invalid --webhook-secret-file")
+			os.Exit(2)
+		}
+	}
+	notifier, err := notify.New(webhookCfg)
+	if err != nil {
+		setupLog.Error(err, "Invalid webhook configuration")
+		os.Exit(2)
+	}
+	if notifier.Enabled() {
+		setupLog.Info("Webhooks enabled", "url", webhookCfg.URL, "giveUp", notifier.GiveUpAfter())
+	} else {
+		setupLog.Info("Webhooks disabled (no --webhook-url)")
 	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
@@ -356,6 +393,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Recorder:  mgr.GetEventRecorder("gamebuild-controller"),
 		Config:    buildCfg,
+		Notifier:  notifier,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "gamebuild")
 		os.Exit(1)
@@ -377,6 +415,7 @@ func main() {
 		Recorder:  mgr.GetEventRecorder("serverlease-controller"),
 		Allocator: &controller.GameServerAllocator{Client: mgr.GetClient()},
 		Retention: leaseRetention,
+		Notifier:  notifier,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "serverlease")
 		os.Exit(1)

@@ -1,0 +1,27 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package api
+
+// RBAC of the api role (spec §7, §12). `make manifests` generates config/rbac/api/role.yaml (Role
+// spawnpoint-api, namespace cs2) from these markers in a controller-gen run of its own, so they
+// never end up in the controller's role. Secrets: get only (credentials Secrets, read past the
+// cache); RBAC cannot narrow it to the "<lease>-credentials" names.
+//
+// +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=servertemplates,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=gamebuilds,verbs=get;list;watch
+// +kubebuilder:rbac:groups=spawnpoint.sxcs.de,namespace=cs2,resources=serverleases,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups="",namespace=cs2,resources=secrets,verbs=get
