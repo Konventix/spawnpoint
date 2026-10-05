@@ -24,6 +24,10 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
   `docs/operations.md`. A new alert needs a `### <AlertName>` section there (test/chart checks it);
   every `spawnpoint_*` metric a rule or dashboard uses must exist in `internal/`. All roles and the
   containers the controller creates log JSON to stdout; never log credentials.
+- RCON passwords (spec §7, §9, §12): the sidecar posts its server's password to the api's internal
+  endpoint `POST /internal/v1/rcon-password`, which writes the immutable Secret `<gameserver>-rcon`
+  (owned by the GameServer); the lease controller copies it into `<lease>-credentials`. Never put a
+  password into an annotation, label, status field, event or log line.
 - Two namespaces (spec §3, §5, §19 "Namespaces und Rancher-Projekte", `docs/deployment.md`): the
   release namespace (`spawnpoint`/`spawnpoint-dev`, `.Release.Namespace`) holds Spawnpoint itself
   (Deployments, Services, Ingresses, NetworkPolicies, monitoring, leader election Lease, the Secrets it
@@ -53,7 +57,10 @@ make kind-smoke    # golden PVC -> snapshot -> clone in an Agones GameServer
 make kind-build-smoke  # GameBuild controller (local binary, fake steamcmd, local Spawnpoint image as
                        # verifier and fake CS2 loaded into kind) -> Pending ... Verified
 make kind-template-smoke  # ServerTemplate controller: Verified build -> Fleet -> GameServer Ready via
-                          # sidecar (fake CS2) with MetalLB IP -> second build rolls the Fleet
+                          # sidecar (fake CS2) with MetalLB IP -> second build rolls the Fleet.
+                          # Like the lease, api and token smokes it runs the api role IN kind
+                          # (hack/kind-internal-api.sh): sidecars store their RCON password at its
+                          # internal endpoint (Secret <gameserver>-rcon, never an annotation)
 make kind-lease-smoke  # ServerLease controller: lease via GameServerAllocation -> Ready with
                        # MetalLB endpoint and credentials Secret (RCON login) -> renew, release, expiry,
                        # retention of finished leases

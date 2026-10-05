@@ -2,10 +2,12 @@
 # Smoke test for the lease controller (spec §6.1, M6) on the kind cluster from hack/kind-up.sh
 # (Agones, snapshots, MetalLB pool "gameserver"). Builds on hack/kind-template-smoke.sh: runs the
 # real controller locally with the fake CS2 and the sidecar in the fleet, and checks with the real
-# Agones GameServerAllocation API:
+# Agones GameServerAllocation API (the api role runs in the cluster for its internal endpoints,
+# hack/kind-internal-api.sh: the sidecars store their RCON passwords there):
 #   1. a ServerLease created with kubectl goes Ready on a Ready GameServer of the template's fleet,
-#      with the GameServer's MetalLB IP as endpoint and a credentials Secret whose rconPassword logs
-#      into the server's RCON (a pod with the Spawnpoint image as RCON client),
+#      with the GameServer's MetalLB IP as endpoint and a credentials Secret whose rconPassword
+#      equals the GameServer's Secret <gameserver>-rcon and logs into the server's RCON (a pod with
+#      the Spawnpoint image as RCON client); kubectl get gameserver -o yaml shows no password,
 #   2. renew (raising spec.ttlSeconds) moves expiresAt to allocatedAt + ttlSeconds,
 #   3. a second lease gets another GameServer; deleting the first lease deletes its GameServer and
 #      Secret and the fleet replaces the server,
@@ -31,6 +33,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
+# shellcheck source=hack/kind-internal-api.sh
+. "$REPO_ROOT/hack/kind-internal-api.sh"
 
 GOLDEN=smoke-lease-golden
 TPL=smoke-lease
@@ -75,6 +79,11 @@ cleanup() {
     kill "$CONTROLLER_PID" 2>/dev/null
     wait "$CONTROLLER_PID" 2>/dev/null
   fi
+  if [ "$rc" -ne 0 ]; then
+    echo "--- api (tail)" >&2
+    internal_api_logs 40 >&2
+  fi
+  internal_api_down
   # Without the controller the finalizers would block; drop what is left.
   for l in $LEASES; do
     k patch serverlease "$l" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
@@ -147,14 +156,19 @@ EOF
 )"
 
 echo "--- Spawnpoint image $IMAGE, loaded into kind"
-(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd)
+(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd &&
+  CGO_ENABLED=0 go build -o "$WORK/apismoke" ./hack/apismoke)
 "$DOCKER" build -q -t "$IMAGE" -f - "$WORK" >/dev/null <<EOF
 FROM ${DISTROLESS_IMAGE}
 COPY manager /manager
+COPY apismoke /apismoke
 USER 65532:65532
 ENTRYPOINT ["/manager"]
 EOF
 "$KIND" load docker-image "$IMAGE" --name "$KIND_CLUSTER" >/dev/null
+
+echo "--- api role in the cluster (internal endpoints: the sidecars store their RCON passwords there)"
+internal_api_up "$IMAGE" || fail "api Deployment not ready"
 
 echo "--- controller (./cmd, run locally), log: $LOG"
 "$WORK/manager" \
@@ -170,6 +184,7 @@ echo "--- controller (./cmd, run locally), log: $LOG"
   --verify-timeout=5m \
   --fleet-fake-server \
   --steam-token=disabled \
+  --internal-api-url="$INTERNAL_API_URL" \
   --service-ip-timeout=60s \
   --metrics-bind-address=0 \
   --health-probe-bind-address=0 \
@@ -286,6 +301,8 @@ GS_A="$(check_ready_lease "$LEASE_A")"
 echo "lease $LEASE_A on GameServer $GS_A at $(lease_field "$LEASE_A" .status.endpoint.host):27015"
 check_rcon "$LEASE_A"
 PW_A="$(k get secret "${LEASE_A}-credentials" -o jsonpath='{.data.rconPassword}' | base64 -d)"
+[ "$PW_A" = "$(rcon_secret_password "$GS_A")" ] || fail "credentials of $LEASE_A differ from the Secret $GS_A-rcon"
+assert_no_password_annotation "$GS_A" "$PW_A" || exit 1
 k get events --field-selector "involvedObject.name=$LEASE_A,reason=LeaseReady" -o name | grep -q . ||
   fail "no LeaseReady event for $LEASE_A"
 
@@ -305,11 +322,14 @@ GS_B="$(check_ready_lease "$LEASE_B")"
 echo "lease $LEASE_B on GameServer $GS_B"
 check_rcon "$LEASE_B"
 PW_B="$(k get secret "${LEASE_B}-credentials" -o jsonpath='{.data.rconPassword}' | base64 -d)"
+[ "$PW_B" = "$(rcon_secret_password "$GS_B")" ] || fail "credentials of $LEASE_B differ from the Secret $GS_B-rcon"
+assert_no_password_annotation "$GS_B" "$PW_B" || exit 1
 
 echo "--- release $LEASE_A"
 k delete serverlease "$LEASE_A" --wait=true --timeout=60s >/dev/null
 wait_for "GameServer $GS_A gone" 120 gameserver_gone "$GS_A"
 secret_gone "${LEASE_A}-credentials" || fail "Secret of $LEASE_A still exists"
+wait_for "RCON Secret of $GS_A garbage-collected" 60 secret_gone "${GS_A}-rcon"
 wait_for "a fresh Ready GameServer in fleet $TPL" 300 has_ready_gameserver
 
 echo "--- lease $LEASE_B expires"
@@ -335,10 +355,13 @@ wait_for "Failed leases deleted after the ${LEASE_RETENTION}s retention" "$((LEA
   sh -c "! $KUBECTL --context $CTX -n $NS get serverlease $LEASE_BAD_TTL $LEASE_NO_TPL -o name 2>/dev/null | grep -q ."
 
 # Credentials never in the controller log or in events (spec §16 rule 10).
+internal_api_logs 100000 >"$WORK/api.log"
+grep -q 'RCON password stored' "$WORK/api.log" || fail "no audit line of the RCON passwords in the api log"
 for pw in "$PW_A" "$PW_B"; do
   [ "${#pw}" = 32 ] || fail "unexpected RCON password length ${#pw}"
   ! grep -qF "$pw" "$LOG" || fail "controller log contains an RCON password"
   ! k get events -o yaml | grep -qF "$pw" || fail "an event contains an RCON password"
+  ! grep -qF "$pw" "$WORK/api.log" || fail "the api log contains an RCON password"
 done
 if grep 'Reconciler error' "$LOG" | grep -q '"controller": "serverlease"'; then
   grep 'Reconciler error' "$LOG" | grep '"controller": "serverlease"' | head -n 5 >&2

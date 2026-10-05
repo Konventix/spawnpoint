@@ -5,7 +5,9 @@
 # tokens with scopes, and a webhook receiver that verifies the HMAC signature (and fails the first
 # delivery on purpose, so the retry is exercised). Flow:
 #   1. GameBuild (fake steamcmd) -> Verified -> webhook build.verified (after one failed attempt),
-#      ServerTemplate -> Ready GameServer (fake CS2 + sidecar, MetalLB IP),
+#      ServerTemplate -> Ready GameServer (fake CS2 + sidecar, MetalLB IP; the sidecar stores its
+#      RCON password at a second api instance IN the cluster, hack/kind-internal-api.sh, because
+#      the internal endpoints need the pods' projected tokens and a Service),
 #   2. auth: 401 without token, 403 for credentials without spawnpoint:credentials,
 #   3. POST /v1/leases (202, replay 200, other body 422) -> webhook lease.ready -> GET (endpoint)
 #      -> credentials (equal to the lease's Secret, Cache-Control no-store) -> renew -> list by label,
@@ -30,6 +32,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
+# shellcheck source=hack/kind-internal-api.sh
+. "$REPO_ROOT/hack/kind-internal-api.sh"
 
 GOLDEN=smoke-api-golden
 TPL=smoke-api
@@ -70,6 +74,11 @@ cleanup() {
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
   done
+  if [ "$rc" -ne 0 ]; then
+    echo "--- in-cluster api (tail)" >&2
+    internal_api_logs 40 >&2
+  fi
+  internal_api_down
   if [ -n "$LEASE" ]; then
     k patch serverlease "$LEASE" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
     k delete secret "${LEASE}-credentials" --ignore-not-found >/dev/null 2>&1
@@ -163,14 +172,18 @@ EOF
 )"
 
 echo "--- Spawnpoint image $IMAGE, loaded into kind; dev helpers"
-(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd && go build -o "$WORK/apismoke" ./hack/apismoke)
+(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd && CGO_ENABLED=0 go build -o "$WORK/apismoke" ./hack/apismoke)
 "$DOCKER" build -q -t "$IMAGE" -f - "$WORK" >/dev/null <<EOF
 FROM ${DISTROLESS_IMAGE}
 COPY manager /manager
+COPY apismoke /apismoke
 USER 65532:65532
 ENTRYPOINT ["/manager"]
 EOF
 "$KIND" load docker-image "$IMAGE" --name "$KIND_CLUSTER" >/dev/null
+
+echo "--- api role in the cluster for the internal endpoints (RCON passwords of the sidecars)"
+internal_api_up "$IMAGE" || fail "api Deployment not ready"
 
 echo "--- fake OIDC issuer at $ISSUER, webhook receiver at http://$RECEIVER_ADDR (fails the first delivery)"
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$WORK/webhook-secret"
@@ -195,6 +208,7 @@ echo "--- controller (webhooks to the receiver), log: $CONTROLLER_LOG"
   --verify-timeout=5m \
   --fleet-fake-server \
   --steam-token=disabled \
+  --internal-api-url="$INTERNAL_API_URL" \
   --service-ip-timeout=60s \
   --metrics-bind-address=0 \
   --health-probe-bind-address=0 \
@@ -207,6 +221,7 @@ echo "--- api (role api), log: $API_LOG"
 "$WORK/manager" --role=api \
   --namespace="$NS" \
   --api-bind-address="$API_ADDR" \
+  --internal-bind-address= \
   --oidc-issuer-url="$ISSUER" \
   --oidc-audience=spawnpoint >"$API_LOG" 2>&1 &
 PIDS+=($!)
@@ -282,6 +297,8 @@ PW="$(body .rconPassword)"
   fail "credentials differ from the lease's Secret"
 [ "$(header Cache-Control)" = no-store ] || fail "Cache-Control $(header Cache-Control)"
 grep -q 'Credentials requested' "$API_LOG" || fail "no audit log line"
+[ "$PW" = "$(rcon_secret_password "$GS")" ] || fail "credentials differ from the GameServer's Secret $GS-rcon"
+assert_no_password_annotation "$GS" "$PW" || exit 1
 
 echo "--- renew to 900s, 901s is rejected"
 allocated="$(date -d "$(k get serverlease "$LEASE" -o jsonpath='{.status.allocatedAt}')" +%s)"
@@ -314,7 +331,8 @@ uid_events="$(jq -r --arg l "$LEASE" 'select(.lease == $l) | .id' "$EVENTS" | so
 [ "$uid_events" = 2 ] || fail "expected 2 distinct lease event ids, got $uid_events"
 
 # Credentials never in logs (spec §16 rule 10).
-for f in "$CONTROLLER_LOG" "$API_LOG" "$WORK/receiver.log"; do
+internal_api_logs 100000 >"$WORK/internal-api.log"
+for f in "$CONTROLLER_LOG" "$API_LOG" "$WORK/receiver.log" "$WORK/internal-api.log"; do
   ! grep -qF "$PW" "$f" || fail "$(basename "$f") contains the RCON password"
 done
 if grep 'Reconciler error' "$CONTROLLER_LOG" | grep -q '"controller": "serverlease"'; then

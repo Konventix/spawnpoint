@@ -5,8 +5,10 @@
 #   1. a fake GameBuild goes Pending -> Verified (fake steamcmd, fake CS2 in the test pod),
 #   2. a ServerTemplate gets a Fleet on that build's snapshot, its GameServer gets a LoadBalancer
 #      Service with an IP from MetalLB, the controller publishes the IP on the GameServer, and the
-#      sidecar marks the GameServer Ready after RCON "status" (fake CS2, role fake-cs2) and
-#      publishes RCON password and address,
+#      sidecar marks the GameServer Ready after RCON "status" (fake CS2, role fake-cs2), once it
+#      stored the RCON password at the api role's internal endpoint (Secret <gameserver>-rcon, owned
+#      by the GameServer; the api runs in the cluster, hack/kind-internal-api.sh), and publishes
+#      the address; no annotation holds the password,
 #   3. a second, newer build makes the controller patch the Fleet, and a new GameServer becomes
 #      Ready on a clone of the new snapshot while the old one goes away.
 # The local Spawnpoint image (verifier, rcon-init, sidecar, fake CS2) is loaded into kind under a
@@ -25,6 +27,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
+# shellcheck source=hack/kind-internal-api.sh
+. "$REPO_ROOT/hack/kind-internal-api.sh"
 
 GOLDEN=smoke-template-golden
 TPL=smoke-template
@@ -63,6 +67,11 @@ cleanup() {
     kill "$CONTROLLER_PID" 2>/dev/null
     wait "$CONTROLLER_PID" 2>/dev/null
   fi
+  if [ "$rc" -ne 0 ]; then
+    echo "--- api (tail)" >&2
+    internal_api_logs 40 >&2
+  fi
+  internal_api_down
   if [ "$rc" -ne 0 ] && [ -f "$LOG" ]; then
     echo "--- controller log (tail)" >&2
     tail -n 60 "$LOG" >&2
@@ -132,14 +141,19 @@ EOF
 )"
 
 echo "--- Spawnpoint image $IMAGE, loaded into kind"
-(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd)
+(cd "$REPO_ROOT" && CGO_ENABLED=0 go build -o "$WORK/manager" ./cmd &&
+  CGO_ENABLED=0 go build -o "$WORK/apismoke" ./hack/apismoke)
 "$DOCKER" build -q -t "$IMAGE" -f - "$WORK" >/dev/null <<EOF
 FROM ${DISTROLESS_IMAGE}
 COPY manager /manager
+COPY apismoke /apismoke
 USER 65532:65532
 ENTRYPOINT ["/manager"]
 EOF
 "$KIND" load docker-image "$IMAGE" --name "$KIND_CLUSTER" >/dev/null
+
+echo "--- api role in the cluster (internal endpoints: the sidecars store their RCON passwords there)"
+internal_api_up "$IMAGE" || fail "api Deployment not ready"
 
 echo "--- controller (./cmd, run locally), log: $LOG"
 "$WORK/manager" \
@@ -155,6 +169,7 @@ echo "--- controller (./cmd, run locally), log: $LOG"
   --verify-timeout=5m \
   --fleet-fake-server \
   --steam-token=disabled \
+  --internal-api-url="$INTERNAL_API_URL" \
   --service-ip-timeout=60s \
   --metrics-bind-address=0 \
   --health-probe-bind-address=0 \
@@ -191,8 +206,12 @@ check_gameserver() {
   [ "$published" = "$ip" ] || fail "GameServer $gs public-address '$published', service IP '$ip'"
   sdkaddr="$(k get gameserver "$gs" -o jsonpath='{.metadata.annotations.agones\.dev/sdk-public-address}')"
   [ "$sdkaddr" = "$ip:27015" ] || fail "GameServer $gs sdk-public-address '$sdkaddr'"
-  pw="$(k get gameserver "$gs" -o jsonpath='{.metadata.annotations.agones\.dev/sdk-rcon-password}')"
-  [ "${#pw}" = 32 ] || fail "GameServer $gs has no RCON password annotation"
+  pw="$(rcon_secret_password "$gs")"
+  [ "${#pw}" = 32 ] || fail "GameServer $gs has no RCON password Secret"
+  [ "$(k get secret "$gs-rcon" -o jsonpath='{.immutable}')" = true ] || fail "Secret $gs-rcon not immutable"
+  [ "$(k get secret "$gs-rcon" -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')" = "GameServer/$gs" ] ||
+    fail "Secret $gs-rcon not owned by GameServer $gs"
+  assert_no_password_annotation "$gs" "$pw" || exit 1
   pvc_source="$(k get pvc "${gs}-cs2-data" -o jsonpath='{.spec.dataSource.name}')"
   [ "$pvc_source" = "cs2-$build" ] || fail "GameServer $gs clones '$pvc_source', want cs2-$build"
   echo "GameServer $gs Ready on cs2-$build, service IP $ip"
@@ -215,7 +234,8 @@ EOF
 wait_for "Fleet $TPL" 60 k get fleet "$TPL"
 [ "$(k get servertemplate "$TPL" -o jsonpath='{.status.activeBuild}')" = "$GB_A" ] || fail "activeBuild is not $GB_A"
 wait_for "Ready GameServer on $GB_A" 300 has_ready_gameserver "$BUILD_A"
-check_gameserver "$(ready_gameserver "$BUILD_A")" "$BUILD_A"
+GS_A="$(ready_gameserver "$BUILD_A")"
+check_gameserver "$GS_A" "$BUILD_A"
 wait_for "template status readyReplicas=1" 60 \
   test "$(k get servertemplate "$TPL" -o jsonpath='{.status.readyReplicas}')" = 1
 
@@ -226,6 +246,8 @@ wait_for "activeBuild $GB_B" 60 \
 wait_for "Ready GameServer on $GB_B" 300 has_ready_gameserver "$BUILD_B"
 check_gameserver "$(ready_gameserver "$BUILD_B")" "$BUILD_B"
 wait_for "old GameServer on $GB_A gone" 180 no_gameserver_of "$BUILD_A"
+wait_for "RCON Secret of the old GameServer garbage-collected" 60 \
+  sh -c "! $KUBECTL --context $CTX -n $NS get secret $GS_A-rcon >/dev/null 2>&1"
 
 k get servertemplate "$TPL" -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}): {.message}{"\n"}{end}'
 for c in Ready BuildSelected; do
