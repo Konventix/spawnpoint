@@ -1,0 +1,73 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spawnpoint-api
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spawnpoint-api
+  namespace: cs2
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - agones.dev
+  resources:
+  - gameservers
+  verbs:
+  - get
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - serverleases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - servertemplates
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts/status
+  verbs:
+  - patch

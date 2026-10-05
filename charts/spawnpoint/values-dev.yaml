@@ -1,0 +1,58 @@
+# Example values for the dev release in namespace cs2-dev (spec §19 "Dev-Umgebung"), on top of
+# values.yaml. The HelmOp in fleet-workloads carries the real copy (docs/deployment.md).
+
+# The registry is private; the Secret is a GitLab deploy token (read_registry) as dockerconfigjson.
+imagePullSecrets:
+  - name: spawnpoint-registry-pull
+
+crds:
+  # cs2-dev is the first release in the cluster, so it owns the CRDs until production takes them
+  # over (docs/deployment.md). Set false in the release that does not own them.
+  install: true
+
+log:
+  level: debug
+
+controller:
+  goldenPVC:
+    name: cs2-golden
+  # Smaller fleets than the LAN.
+  fleetMaxReplicas: 4
+  leaseRetention: 24h
+  webhook:
+    # Konventix dev (namespace konventix). Empty disables webhooks until the receiver exists.
+    url: ""
+    existingSecret: spawnpoint-webhook
+    secretKey: secret
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 384Mi
+
+api:
+  replicas: 1
+  oidc:
+    # Authentik (idp.sxcs.de) application of Spawnpoint. Slug and client id are placeholders until the
+    # provider exists (spec §19 point 4); the issuer ends with a slash like every Authentik issuer.
+    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    audience: spawnpoint
+  resources:
+    requests:
+      cpu: 10m
+      memory: 48Mi
+    limits:
+      memory: 192Mi
+
+# Builds in cs2-dev are created by hand (kubectl apply of a GameBuild); a second watcher next to the
+# one in cs2 would download app info twice for the same result.
+versionWatcher:
+  enabled: false
+
+networkPolicy:
+  enabled: true
+  apiFromNamespaces:
+    - konventix
+  metricsFromNamespaces:
+    - victoria-metrics

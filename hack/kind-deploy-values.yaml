@@ -1,0 +1,37 @@
+# kind overrides for make kind-deploy, on top of charts/spawnpoint/values-dev.yaml. hack/kind-deploy.sh
+# sets image.repository/tag (the locally built image loaded into kind), the OIDC issuer (fake issuer
+# in the cluster) and the webhook URL (webhook receiver in the cluster). DEV ONLY.
+imagePullSecrets: []
+image:
+  pullPolicy: IfNotPresent
+images:
+  # Stands in for steamcmd: the build Job runs the download script below in it.
+  steamcmd: busybox:1.37
+controller:
+  goldenPVC:
+    name: kind-deploy-golden
+  fleetMaxReplicas: 2
+  webhook:
+    existingSecret: spawnpoint-webhook
+    secretKey: secret
+  extraArgs:
+    - --verify-fake-server
+    - --fleet-fake-server
+    - --verify-cpu=100m
+    - --verify-memory=64Mi
+    - --verify-timeout=5m
+    - --service-ip-timeout=60s
+    # Writes an app manifest with the requested buildid onto the golden PVC (as in kind-api-smoke).
+    - |-
+      --build-download-script=mkdir -p "$SPAWNPOINT_INSTALL_DIR/steamapps"
+      printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"buildid"\t\t"%s"\n}\n' "$SPAWNPOINT_APP_ID" "$SPAWNPOINT_BUILD_ID" \
+        > "$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_${SPAWNPOINT_APP_ID}.acf"
+      echo "fake download of buildid $SPAWNPOINT_BUILD_ID done"
+api:
+  # Two replicas: the PodDisruptionBudget is rendered and both must become ready.
+  replicas: 2
+  oidc:
+    audience: spawnpoint
+log:
+  level: debug
+  encoder: console

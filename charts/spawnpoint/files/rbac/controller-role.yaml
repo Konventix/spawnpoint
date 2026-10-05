@@ -1,0 +1,158 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+  - get
+  - update
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - update
+- apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - agones.dev
+  resources:
+  - fleets
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - agones.dev
+  resources:
+  - gameservers
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - allocation.agones.dev
+  resources:
+  - gameserverallocations
+  verbs:
+  - create
+- apiGroups:
+  - autoscaling.agones.dev
+  resources:
+  - fleetautoscalers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshots
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds
+  - servertemplates
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds/finalizers
+  - serverleases/finalizers
+  - servertemplates/finalizers
+  - steamserveraccounts/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds/status
+  - serverleases/status
+  - servertemplates/status
+  - steamserveraccounts/status
+  verbs:
+  - patch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - serverleases
+  verbs:
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch

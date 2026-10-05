@@ -14,11 +14,18 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
   pod helpers (`rcon-init`, `sidecar`, `token-claim`, ...). Also generated, never hand-edited:
   `internal/api/gen` and `internal/api/internalgen` (`make generate-api`) and
   `config/rbac/api/role.yaml` (api role RBAC from the markers in `internal/api/rbac.go`, `make manifests`).
+- Helm chart `charts/spawnpoint/` (hand-written, `docs/deployment.md`). `charts/spawnpoint/files/` is
+  generated: `make manifests` ends with `make chart-sync`, which copies the CRDs and the generated RBAC
+  rules into it. The chart grants the controller's generated ClusterRole rules as a Role in the
+  release namespace; never write RBAC rules or CRD schemas into a template.
 
 ## Commands
 
 ```sh
 make test          # manifests, generate, fmt, vet, envtest unit tests. Must pass before every commit.
+make chart-sync    # copy generated CRDs and RBAC rules into charts/spawnpoint/files (part of make manifests)
+make chart-test    # helm lint, helm template | kubeconform, values schema, test/chart (rendered Roles equal
+                   # the generated RBAC rules, CRDs equal config/crd/bases); needs helm
 make generate-api  # internal/api/gen + internalgen from api/openapi/{spawnpoint,internal}.yaml (part of make generate)
 make lint          # golangci-lint (lint-fix to auto-fix)
 make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-hostpath,
@@ -39,6 +46,11 @@ make kind-token-smoke  # token pool (M8): controller locally with a dev-only fak
                        # (hack/tokensmoke), api role in kind (its generated Role/ClusterRole): pool grows,
                        # token-claim init container claims via TokenReview, GameServer Ready with its own
                        # GSLT (hash checked in fake CS2), bufferSize 0 releases the account
+make kind-deploy   # the Helm chart into kind (local image, values-dev.yaml + hack/kind-deploy-values.yaml,
+                   # fake issuer and webhook receiver as pods): both Deployments ready, leader Lease,
+                   # probes, metrics, NetworkPolicy, build -> template -> lease through the Service.
+                   # The release stays installed; run make kind-undeploy before the other kind-*-smoke
+make kind-undeploy # remove the release, the helpers and the CRDs from kind
 make kind-down
 make test-e2e      # e2e against the kind cluster
 ```
@@ -82,10 +94,13 @@ Only report success once `make test` and `make lint` pass.
 
 ## CI and deployment
 
-- `.gitlab-ci.yml`: lint, test, `build:image` (pushes `registry.sxcs.de/spawnpoint/spawnpoint:sha-<short>`
-  from main only), manual `e2e` on the VM runner (`vm-gitlab-runner-3-alpha`; the `ct-*` runners
-  are LXC and cannot nest kind). Images in CI are pinned to exact versions.
+- `.gitlab-ci.yml`: lint, `lint:chart` (`make chart-test`), test, `build:image` (pushes
+  `registry.sxcs.de/spawnpoint/spawnpoint:sha-<short>` from main only), manual `e2e` on the VM runner
+  (`vm-gitlab-runner-3-alpha`; the `ct-*` runners are LXC and cannot nest kind). Images in CI are
+  pinned to exact versions. A tag `vX.Y.Z` / `vX.Y.Z-rc.N` runs only `release:image` (retags the
+  `sha-` image main published as `X.Y.Z`) and `release:chart` (chart `X.Y.Z` with the image digest
+  pinned, pushed to `oci://registry.sxcs.de/spawnpoint/spawnpoint/charts/spawnpoint`).
 - Deployment to the cluster goes through GitOps, never `kubectl apply`/`make deploy` against RKE2:
   the `kubernetes/fleet-workloads` repo (local: `~/git/sxcs.de/kubernetes/fleet-workloads`) holds
   Fleet bundles/HelmOps, see `apps/konventix-app/` for the pattern (OCI Helm chart on
-  registry.sxcs.de, polled by a HelmOp). Spawnpoint gets its own bundle there once it has a chart.
+  registry.sxcs.de, polled by a HelmOp). What Spawnpoint's HelmOps need: `docs/deployment.md`.

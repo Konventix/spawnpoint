@@ -1,0 +1,64 @@
+{{- /* Ingress policies for the chart's own pods (spec §12). Egress is not restricted (values.yaml).
+Kubelet probes are not affected (host traffic). The game server pods are not selected here. */ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spawnpoint-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "spawnpoint.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- $from := concat $np.apiFromNamespaces $np.metricsFromNamespaces | uniq }}
+    {{- if $from }}
+    # REST API (Konventix) and /metrics (monitoring) share the port.
+    - from:
+        {{- range $from }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.api.internal.enabled }}
+    # Internal endpoints (token claim) for the game server pods in this namespace.
+    - from:
+        - podSelector: {}
+      ports:
+        - port: internal
+          protocol: TCP
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spawnpoint-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "spawnpoint.selectorLabels" (dict "root" . "component" "controller") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- if $np.metricsFromNamespaces }}
+    - from:
+        {{- range $np.metricsFromNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
+{{- end }}
