@@ -7,7 +7,7 @@ is documented separately.
 Sources of truth:
 
 - Contract: [`api/openapi/spawnpoint.yaml`](../api/openapi/spawnpoint.yaml) (OpenAPI 3.0.3,
-  version `0.2.1`). If this guide and the contract disagree, the contract wins.
+  version `0.2.2`). If this guide and the contract disagree, the contract wins.
 - Behaviour (German): [`Spawnpoint_SPEC.md`](../Spawnpoint_SPEC.md), mainly
   [§7 REST-API](../Spawnpoint_SPEC.md#7-rest-api), [§8 updates and event policy](../Spawnpoint_SPEC.md#8-speicher-und-updates-ceph),
   [§11 Konventix](../Spawnpoint_SPEC.md#11-integration-mit-konventix) and
@@ -39,9 +39,9 @@ It maps onto `ServerProvider` like this:
 
 **Status.** The contract is versioned and stable enough to build against; the server is
 implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
-namespace `cs2-dev` first. Pin the git tag `api-v0.2.1` of this repository for the contract (0.2.1
-only bounds the webhook retries, see section 6; no schema change against 0.2.0) and develop
-against a mock (below).
+namespace `cs2-dev` (running since 2026-10-05). Pin the git tag `api-v0.2.2` of this repository
+for the contract (no schema change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
+lists the ingress base URLs, section 3) and develop against a mock (below).
 Breaking changes bump the contract version and get a new tag.
 
 ## 2. Client, mock and contract tests
