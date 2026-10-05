@@ -94,6 +94,9 @@ type BuildConfig struct {
 	// ImagePullSecrets are set on the pods the controller creates that run the Spawnpoint image
 	// (the private registry): the verification pod and the game server pods (spec §9).
 	ImagePullSecrets []corev1.LocalObjectReference
+	// LogArgs are the controller's own --zap-* flags, passed on to the verifier (and fake-cs2)
+	// container so every container Spawnpoint runs logs the same way (JSON in the cluster).
+	LogArgs []string
 }
 
 func (c BuildConfig) pollInterval() time.Duration {

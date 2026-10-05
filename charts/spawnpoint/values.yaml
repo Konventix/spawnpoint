@@ -163,5 +163,39 @@ networkPolicy:
   metricsFromNamespaces:
     - victoria-metrics
 
+# Observability through the cluster's VictoriaMetrics stack and grafana-operator (spec §13,
+# docs/operations.md), the Konventix chart's pattern. Off by default: the objects need the
+# VictoriaMetrics operator and grafana-operator CRDs. When on:
+# - VMServiceScrape spawnpoint-controller (Service spawnpoint-controller-metrics, plain HTTP :8080)
+#   and spawnpoint-api (the API Service's http port, /metrics), job labels spawnpoint-controller and
+#   spawnpoint-api. vmagent selects every VMServiceScrape; the scraper's namespace must be in
+#   networkPolicy.metricsFromNamespaces (victoria-metrics, the default).
+# - VMRule spawnpoint with the alerts of docs/operations.md, every rule labelled team: spawnpoint.
+#   Alertmanager has no route for that team yet: they go to its default receiver.
+# - One GrafanaDashboard per files/dashboards/*.json (Overview, Logs, Game servers). Their uids are
+#   fixed and they cover every namespace through a variable: enable dashboards in one release per
+#   Grafana only (cs2), set monitoring.dashboards.enabled false in the others (cs2-dev).
+monitoring:
+  enabled: false
+  scrape:
+    interval: 30s
+  rules:
+    enabled: true
+    # How long a template may run an older build than the newest GameBuild before
+    # SpawnpointBuildDrift fires (spec §13 "länger als X Minuten"). A full install takes about
+    # 10 minutes plus snapshot and verification; a failed newest build keeps it firing.
+    buildDriftFor: 60m
+    # How long a template with bufferSize > 0 may have no Ready server.
+    noReadyServersFor: 10m
+    # Share of 5xx answers of the REST API that fires SpawnpointAPIErrors.
+    apiErrorRatio: 0.05
+  dashboards:
+    enabled: true
+    # Grafana folder by title (the operator finds or creates it).
+    folder: Spawnpoint
+    # Labels of the Grafana CR the dashboards are imported into.
+    instanceSelector:
+      dashboards: grafana
+
 # Labels added to every object.
 commonLabels: {}

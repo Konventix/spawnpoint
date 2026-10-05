@@ -18,3 +18,5 @@ api:
     audience: spawnpoint
   internal:
     enabled: true
+monitoring:
+  enabled: true

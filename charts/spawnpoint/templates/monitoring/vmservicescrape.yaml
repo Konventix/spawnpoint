@@ -1,0 +1,49 @@
+{{- /* Scrape targets for vmagent (spec §13, docs/operations.md). One endpoint per pod: every
+controller and api replica has its own registry. Standby controller replicas report the same
+cache-based gauges as the leader, so rules and dashboards aggregate gauges with max, counters
+(only the leader counts) with sum. The job label is fixed, the rules and dashboards select on it
+and on the namespace the operator adds. */ -}}
+{{- if .Values.monitoring.enabled }}
+{{- $m := .Values.monitoring }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: spawnpoint-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "spawnpoint.selectorLabels" (dict "root" . "component" "controller") | nindent 6 }}
+  endpoints:
+    # Plain HTTP (--metrics-secure=false), Service spawnpoint-controller-metrics.
+    - port: metrics
+      path: /metrics
+      scheme: http
+      interval: {{ $m.scrape.interval }}
+      relabelConfigs:
+        - targetLabel: job
+          replacement: spawnpoint-controller
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: spawnpoint-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "spawnpoint.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  endpoints:
+    # /metrics shares the API port and needs no token; the internal port is not scraped.
+    - port: http
+      path: /metrics
+      scheme: http
+      interval: {{ $m.scrape.interval }}
+      relabelConfigs:
+        - targetLabel: job
+          replacement: spawnpoint-api
+{{- end }}

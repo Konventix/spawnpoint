@@ -97,6 +97,7 @@ backwards compatible while the other release runs an older version.
 | `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim, M8, spec §7): `--internal-bind-address`, extra container/Service port reachable from pods in the namespace; the controller gets `--internal-api-url` for it. `false` passes `--internal-bind-address=` (off). The api then also has a ClusterRole `spawnpoint-api-<namespace>` with `tokenreviews` create, its only cluster-wide right. |
 | `versionWatcher.*` | enabled, `*/5 * * * *`, 730, cs2, public | |
 | `networkPolicy.*` | enabled, `[konventix]`, `[victoria-metrics]` | |
+| `monitoring.*` | off | VMServiceScrapes, VMRule (`team: spawnpoint`) and GrafanaDashboards for the cluster's VictoriaMetrics stack and grafana-operator; keys, alerts and runbooks in `docs/operations.md`. |
 | `log.level`, `log.encoder` | `info`, `json` | |
 | `*.extraArgs`, `*.extraEnv`, `*.resources`, `*.nodeSelector`, `*.tolerations`, `*.affinity` | | |
 
@@ -206,6 +207,8 @@ yet**, so no ExternalSecret can render there.
            replicas: 1
            oidc: {issuerURL: "https://idp.sxcs.de/application/o/spawnpoint/", audience: "<client id>"}
          versionWatcher: {enabled: false}
+         # Scrapes and alerts; the cs2 release owns the dashboards (docs/operations.md)
+         monitoring: {enabled: true, dashboards: {enabled: false}}
    ```
 
    `dependsOn` the bundle that renders the pull secret, and the Agones bundle (CRDs of Fleets and
@@ -240,6 +243,8 @@ Same as above with `values.yaml` defaults, plus:
 - Steam: Secret `spawnpoint-steam` (key `STEAM_API_KEY`) already exists in `cs2`
   (`apps/spawnpoint/externalsecrets.yaml`); set `controller.steam.optional: false` now that M8 uses it
   (`controller.steamToken: required` is the default).
+- Monitoring: `monitoring: {enabled: true}` (scrapes, alerts, the three dashboards in folder
+  `Spawnpoint`); Alertmanager route for `team="spawnpoint"` in `docs/operations.md`.
 - Pin `version` exactly in production, like Konventix.
 
 ## 5. Local: kind

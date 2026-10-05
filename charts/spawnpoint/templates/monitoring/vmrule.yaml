@@ -1,0 +1,157 @@
+{{- /* Alerts of spec §13; each has a "what to do" in docs/operations.md (runbook anchor). Severity
+is warning or critical (the platform's Alertmanager blackholes info). Every rule carries
+team: spawnpoint; without a route for it Alertmanager sends them to its default receiver.
+Gauges are aggregated with max (standby controller replicas report the same values), counters
+with sum (only the leader counts). */ -}}
+{{- if and .Values.monitoring.enabled .Values.monitoring.rules.enabled }}
+{{- $r := .Values.monitoring.rules }}
+{{- $ns := printf "namespace=%q" .Release.Namespace }}
+{{- $ctl := printf "job=\"spawnpoint-controller\", %s" $ns }}
+{{- $api := printf "job=\"spawnpoint-api\", %s" $ns }}
+{{- $runbook := "https://gitlab.sxcs.de/Spawnpoint/Spawnpoint/-/blob/main/docs/operations.md" }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: spawnpoint
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: spawnpoint.availability
+      rules:
+        - alert: SpawnpointControllerDown
+          expr: absent(up{ {{- $ctl -}} } == 1)
+          for: 5m
+          labels: {severity: critical, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: "Spawnpoint controller in {{ .Release.Namespace }} is not scraped"
+            description: "No controller replica answered /metrics for 5 minutes: no leases, builds or token pool are reconciled."
+            runbook_url: "{{ $runbook }}#spawnpointcontrollerdown"
+        - alert: SpawnpointAPIDown
+          expr: absent(up{ {{- $api -}} } == 1)
+          for: 5m
+          labels: {severity: critical, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: "Spawnpoint API in {{ .Release.Namespace }} is not scraped"
+            description: "No api replica answered /metrics for 5 minutes: Konventix cannot lease servers and game servers cannot claim GSLTs."
+            runbook_url: "{{ $runbook }}#spawnpointapidown"
+        - alert: SpawnpointAPIReplicaDown
+          expr: up{ {{- $api -}} } == 0
+          for: 10m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Spawnpoint api pod {{ $labels.pod }} is down"`}}
+            description: "One api replica has not answered /metrics for 10 minutes; the others still serve."
+            runbook_url: "{{ $runbook }}#spawnpointapireplicadown"
+        - alert: SpawnpointReconcileErrors
+          expr: sum by (controller) (rate(controller_runtime_reconcile_errors_total{ {{- $ctl -}} }[10m])) > 0
+          for: 15m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Reconciler {{ $labels.controller }} keeps returning errors"`}}
+            description: {{`"{{ $value | humanize }} reconcile errors per second for 15 minutes."`}}
+            runbook_url: "{{ $runbook }}#spawnpointreconcileerrors"
+        - alert: SpawnpointAPIErrors
+          expr: |
+            sum(rate(spawnpoint_api_requests_total{ {{- $api -}}, code=~"5.."}[5m]))
+              / sum(rate(spawnpoint_api_requests_total{ {{- $api -}} }[5m])) > {{ $r.apiErrorRatio }}
+          for: 10m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: "Spawnpoint API answers with 5xx"
+            description: {{`"{{ $value | humanizePercentage }} of the REST API requests failed with 5xx for 10 minutes."`}}
+            runbook_url: "{{ $runbook }}#spawnpointapierrors"
+    - name: spawnpoint.servers
+      rules:
+        - alert: SpawnpointNoReadyServers
+          expr: |
+            max by (template) (spawnpoint_ready_servers{ {{- $ctl -}} }) == 0
+              and on (template) max by (template) (spawnpoint_template_buffer_size{ {{- $ctl -}} }) > 0
+          for: {{ $r.noReadyServersFor }}
+          labels: {severity: critical, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Template {{ $labels.template }} has no Ready game server"`}}
+            description: "A template that keeps a buffer has had no Ready server: the next lease waits or fails."
+            runbook_url: "{{ $runbook }}#spawnpointnoreadyservers"
+        - alert: SpawnpointLeaseFailed
+          expr: max by (template) (delta(spawnpoint_leases{ {{- $ctl -}}, phase="Failed"}[10m])) > 0
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"A lease of template {{ $labels.template }} failed"`}}
+            description: "At least one ServerLease went to Failed in the last 10 minutes."
+            runbook_url: "{{ $runbook }}#spawnpointleasefailed"
+        - alert: SpawnpointAllocationSlow
+          expr: |
+            histogram_quantile(0.95, sum by (le, template) (rate(spawnpoint_allocation_duration_seconds_bucket{ {{- $ctl -}} }[30m]))) > 60
+          for: 15m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Leases of template {{ $labels.template }} take long to become Ready"`}}
+            description: {{`"95th percentile from lease to Ready is {{ $value | humanizeDuration }}."`}}
+            runbook_url: "{{ $runbook }}#spawnpointallocationslow"
+    - name: spawnpoint.builds
+      rules:
+        - alert: SpawnpointBuildDrift
+          expr: |
+            max by (template, game) (spawnpoint_build_installed{ {{- $ctl -}} })
+              < on (game) group_left max by (game) (spawnpoint_build_latest{ {{- $ctl -}} })
+          for: {{ $r.buildDriftFor }}
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Template {{ $labels.template }} runs an older build than the newest GameBuild"`}}
+            description: {{ printf "\"Installed build {{ $value }} is older than the newest GameBuild for more than %s.\"" $r.buildDriftFor }}
+            runbook_url: "{{ $runbook }}#spawnpointbuilddrift"
+        - alert: SpawnpointBuildFailed
+          expr: max by (game) (delta(spawnpoint_builds{ {{- $ctl -}}, phase="Failed"}[15m])) > 0
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"A GameBuild of {{ $labels.game }} failed"`}}
+            description: "A GameBuild went to Failed in the last 15 minutes (download, snapshot or verification)."
+            runbook_url: "{{ $runbook }}#spawnpointbuildfailed"
+    - name: spawnpoint.steam
+      rules:
+        - alert: SpawnpointSteamPoolExhausted
+          expr: |
+            max(spawnpoint_steam_accounts{ {{- $ctl -}}, phase="Free"}) == 0
+              and on () max(spawnpoint_steam_accounts{ {{- $ctl -}}, phase="Assigned"}) > 0
+          for: 5m
+          labels: {severity: critical, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: "No free Steam server account"
+            description: "Every SteamServerAccount is assigned: the next game server waits in token-claim."
+            runbook_url: "{{ $runbook }}#spawnpointsteampoolexhausted"
+        - alert: SpawnpointSteamAccountsFailed
+          expr: max(spawnpoint_steam_accounts{ {{- $ctl -}}, phase="Failed"}) > 0
+          for: 30m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: "SteamServerAccounts in phase Failed"
+            description: {{`"{{ $value }} accounts lost their Steam account (deleted outside Spawnpoint)."`}}
+            runbook_url: "{{ $runbook }}#spawnpointsteamaccountsfailed"
+        - alert: SpawnpointSteamAPIErrors
+          expr: sum by (method) (increase(spawnpoint_steam_api_errors_total{ {{- $ctl -}} }[15m])) > 0
+          for: 15m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Steam Web API calls {{ $labels.method }} keep failing"`}}
+            description: {{`"{{ $value | humanize }} failed calls in 15 minutes, for 15 minutes."`}}
+            runbook_url: "{{ $runbook }}#spawnpointsteamapierrors"
+    - name: spawnpoint.webhooks
+      rules:
+        - alert: SpawnpointWebhookFailing
+          expr: sum by (kind) (increase(spawnpoint_webhook_failures_total{ {{- $ctl -}}, result="retry"}[15m])) > 0
+          for: 15m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Webhook deliveries ({{ $labels.kind }}) to Konventix keep failing"`}}
+            description: "Spawnpoint retries; Konventix sees the change late or, after --webhook-give-up, never."
+            runbook_url: "{{ $runbook }}#spawnpointwebhookfailing"
+        - alert: SpawnpointWebhookGaveUp
+          expr: sum by (kind) (increase(spawnpoint_webhook_failures_total{ {{- $ctl -}}, result="gave_up"}[1h])) > 0
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Spawnpoint gave up on {{ $labels.kind }} webhooks"`}}
+            description: "At least one event was not delivered within --webhook-give-up; Konventix must poll or catch up through SSE."
+            runbook_url: "{{ $runbook }}#spawnpointwebhookgaveup"
+{{- end }}

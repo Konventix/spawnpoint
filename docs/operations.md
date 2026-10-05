@@ -1,0 +1,321 @@
+# Operating Spawnpoint
+
+Metrics, alerts, dashboards and logs of a Spawnpoint release (spec §13), and what to do when an alert
+fires. Everything is delivered GitOps-style through the Helm chart, the way the Konventix chart does
+it: the chart renders the scrape targets, the alert rules and the Grafana dashboards when
+`monitoring.enabled` is set in the HelmOp values, and the cluster's VictoriaMetrics stack, VictoriaLogs
+and grafana-operator pick them up (`kubernetes/fleet-workloads`, `infrastructure/victoria-metrics`,
+`infrastructure/victoria-logs`, `infrastructure/grafana`).
+
+## 1. Switching it on
+
+`monitoring` is off by default because its objects need the VictoriaMetrics operator and
+grafana-operator CRDs (kind has neither). In the HelmOp values:
+
+```yaml
+# apps/spawnpoint/helmop.yaml (cs2, production)
+values:
+  monitoring:
+    enabled: true          # VMServiceScrapes, VMRule, GrafanaDashboards
+
+# apps/cs2-dev/... HelmOp (cs2-dev)
+values:
+  monitoring:
+    enabled: true
+    dashboards: {enabled: false}  # the cs2 release owns the dashboards, see below
+```
+
+| Key | Default | Note |
+| --- | --- | --- |
+| `monitoring.enabled` | `false` | Master switch for everything below. |
+| `monitoring.scrape.interval` | `30s` | Scrape interval of both VMServiceScrapes. |
+| `monitoring.rules.enabled` | `true` | VMRule `spawnpoint`. |
+| `monitoring.rules.buildDriftFor` | `60m` | `for` of SpawnpointBuildDrift (spec §13 "länger als X Minuten"). |
+| `monitoring.rules.noReadyServersFor` | `10m` | `for` of SpawnpointNoReadyServers. |
+| `monitoring.rules.apiErrorRatio` | `0.05` | 5xx share that fires SpawnpointAPIErrors. |
+| `monitoring.dashboards.enabled` | `true` | One GrafanaDashboard per `files/dashboards/*.json`. |
+| `monitoring.dashboards.folder` | `Spawnpoint` | Grafana folder, by title (the operator creates it). |
+| `monitoring.dashboards.instanceSelector` | `{dashboards: grafana}` | Labels of the Grafana CR. |
+
+What the chart renders:
+
+| Object | What |
+| --- | --- |
+| VMServiceScrape `spawnpoint-controller` | Service `spawnpoint-controller-metrics`, port `metrics` (`:8080`, plain HTTP), `/metrics`, label `job="spawnpoint-controller"`. |
+| VMServiceScrape `spawnpoint-api` | Service `spawnpoint-api`, port `http`, `/metrics` (no token needed; the internal port is not scraped), `job="spawnpoint-api"`. |
+| VMRule `spawnpoint` | The alerts of section 4. Every rule carries `team: spawnpoint`, `severity` (`warning`/`critical`) and `namespace`. |
+| GrafanaDashboard `spawnpoint-overview`, `spawnpoint-logs`, `spawnpoint-gameservers` | Folder `Spawnpoint`, `allowCrossNamespaceImport: true`, `instanceSelector` `dashboards: grafana`, `resyncPeriod: 10m`. |
+
+Each controller and api replica is its own scrape target with its own registry. Standby controller
+replicas run the cache too and report the same `spawnpoint_*` gauges as the leader; rules and
+dashboards therefore aggregate gauges with `max`, counters (only the leader counts) with `sum`.
+
+### What the stack needs
+
+- **Scraping:** vmagent selects every VMServiceScrape in the cluster (the stack's default), and the
+  chart's NetworkPolicies admit the namespaces in `networkPolicy.metricsFromNamespaces` (default
+  `victoria-metrics`) to the controller's `metrics` and the api's `http` port. Nothing to do in the stack.
+- **Rules:** vmalert selects every VMRule. Nothing to do.
+- **Dashboards:** the Grafana CR in `grafana` carries `dashboards: grafana`; the JSON uses the stack's
+  datasource uids `VictoriaMetrics` (type `prometheus`) and `VictoriaLogs`
+  (`victoriametrics-logs-datasource`, plugin installed by `infrastructure/grafana/grafana.yaml`) as
+  defaults of its datasource variables. The dashboard uids are fixed and every dashboard has a
+  namespace variable, so only one release per Grafana installs them (`cs2`); `cs2-dev` sets
+  `monitoring.dashboards.enabled: false` and is selected in the same dashboards.
+- **Alertmanager:** the stack routes by alert name to its default receiver (`email`), with
+  `severity="info"` blackholed. There is no route for `team="spawnpoint"` yet, so Spawnpoint alerts
+  go to the default receiver, like Konventix's `team="konventix"`. A route of its own (for example
+  a LAN-ops mail address or a chat webhook during the event) goes into
+  `infrastructure/victoria-metrics/fleet.yaml`, `alertmanager.config`:
+
+  ```yaml
+  route:
+    routes:
+      # first match wins: Spawnpoint alerts no longer reach the default e-mail receiver
+      - matchers: ['team="spawnpoint"']
+        receiver: spawnpoint
+        group_by: [alertname, namespace, template]
+        repeat_interval: 4h
+  receivers:
+    - name: spawnpoint
+      email_configs:
+        - to: lan-ops@example.org   # who is on call for the LAN
+          send_resolved: true
+  ```
+
+  `cs2-dev` alerts carry `namespace="cs2-dev"`; add `- namespace="cs2"` to the matchers to page only
+  for production and let the dev ones fall through to the default receiver (or a blackhole).
+- **Agones:** its controller metrics are not scraped in this cluster. The game server dashboard
+  derives Ready/Allocated from Spawnpoint's metrics. To get Agones' own series, a VMServiceScrape for
+  `agones-controller` (port `http`, `/metrics`) in `infrastructure/observability/` would do; nothing
+  in Spawnpoint depends on it.
+
+## 2. Metrics
+
+Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's
+(`controller_runtime_reconcile_*`, `workqueue_*`, Go and process metrics):
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `spawnpoint_leases` | gauge | `phase`, `template` | ServerLeases by phase (every phase reported per template, 0 if none). Finished leases stay for `--lease-retention`. |
+| `spawnpoint_allocation_duration_seconds` | histogram | `template` | Lease created to Ready. |
+| `spawnpoint_ready_servers` | gauge | `template` | `status.readyReplicas` of the template (its Fleet). |
+| `spawnpoint_allocated_servers` | gauge | `template` | `status.allocatedReplicas`. |
+| `spawnpoint_template_buffer_size` | gauge | `template` | `spec.bufferSize`; 0 means no idle servers by design. |
+| `spawnpoint_build_installed` | gauge | `template`, `game`, `policy` | Steam build ID of `status.activeBuild` (0: none). The ID is the value, so a new build adds no series. |
+| `spawnpoint_build_latest` | gauge | `game` | Highest Steam build ID of all GameBuilds of the game, any phase. |
+| `spawnpoint_builds` | gauge | `game`, `phase` | GameBuilds by phase. |
+| `spawnpoint_build_duration_seconds` | histogram | `phase` | Time in `Downloading`, `Snapshotting`, `Verifying` (observed when the build leaves the phase), and `Total` (Job start to Verified). |
+| `spawnpoint_steam_accounts` | gauge | `phase` | SteamServerAccounts by phase (`Pending` = no Steam account yet). |
+| `spawnpoint_steam_api_errors_total` | counter | `method` | Failed Steam Web API calls. |
+| `spawnpoint_webhook_failures_total` | counter | `kind` (`lease`/`build`), `result` (`retry`/`gave_up`) | Failed webhook attempts and events given up on. |
+
+API (`job="spawnpoint-api"`):
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `spawnpoint_api_requests_total` | counter | `operation` (OpenAPI operationId, `unknown` for unrouted), `code` | REST API requests. |
+| `spawnpoint_api_request_duration_seconds` | histogram | `operation` | Request duration, without the SSE stream (`streamEvents`). |
+
+## 3. Dashboards
+
+All three have a `Metrics` datasource variable (default `VictoriaMetrics`), the Logs dashboard a
+`Logs` one (default `VictoriaLogs`), and a `Namespace` variable (namespaces with a scraped
+controller, default the release namespace).
+
+- **Spawnpoint Overview** (`spawnpoint-overview`): right-now tiles (controller/api up, Ready and
+  Allocated servers, Ready leases, free Steam accounts, templates behind the newest build, firing
+  Spawnpoint alerts); leases by phase and template, allocation latency p50/p95; Ready servers against
+  the buffer and Allocated per template; installed vs. newest build ID, GameBuilds by phase, median
+  phase durations; Steam accounts by phase and API errors; webhook failures; REST API rate by
+  operation and code, p95 latency, 5xx ratio; reconciles, reconcile errors and time, workqueue depth,
+  memory.
+- **Spawnpoint Logs** (`spawnpoint-logs`): LogsQL over the JSON lines of the Spawnpoint containers in
+  the namespace: errors by container, lines by level, `Reconciler error` by controller, webhook
+  retries and give-ups, recent errors; audit lines (credential reads by outcome, token claims by
+  result, the lines themselves); lease and build actions of the REST API; plain output of the build
+  Job (steamcmd).
+- **Spawnpoint Game servers** (`spawnpoint-gameservers`, extra variable `Template`): game servers by
+  state (Ready, Allocated from Spawnpoint; the other `cs2` pods count as starting), pod count, Ready
+  leases, pods not running, restarts; CPU usage against the limit and CFS throttling of the `cs2`
+  containers (Guaranteed QoS, whole CPUs, spec §10), memory working set against the limit, network
+  per pod; sidecar CPU and container restarts. Game server pods are found by name
+  (`<template>-…`, the Fleet's GameServers); verification pods (`*-verify`) are excluded.
+
+The JSON lives in `charts/spawnpoint/files/dashboards/` and is the source: change it there (export
+from Grafana, keep the `${ds}`/`${logs}` datasource references and `__NAMESPACE__` as the namespace
+default). A dashboard edited in the Grafana UI is reverted on the next resync. `make chart-test`
+parses every query.
+
+## 4. Alerts
+
+Severity `critical` means the LAN is affected now (no servers, no API), `warning` that something
+degrades or needs a look today. Each section is the runbook the alert links to.
+
+### SpawnpointControllerDown
+
+No controller replica answers `/metrics` for 5 minutes. Nothing reconciles: no new leases become
+Ready, expired leases are not cleaned up, builds and the token pool stand still. Running matches are
+not affected.
+**What to do:** `kubectl -n cs2 get pods -l app.kubernetes.io/component=controller`, then its events
+and log (Logs dashboard, container `controller`). Crash loop on start: look for `Invalid ...`
+configuration lines (a bad HelmOp value) or a missing Secret. Running but not scraped: check the
+NetworkPolicy `spawnpoint-controller` and the VMServiceScrape target in vmagent.
+
+### SpawnpointAPIDown
+
+No api replica answers for 5 minutes. Konventix cannot lease, renew or release servers, and new game
+server pods cannot claim a GSLT (they wait in `token-claim`).
+**What to do:** `kubectl -n cs2 get pods -l app.kubernetes.io/component=api`; readiness needs the
+cache sync and the OIDC keys (Authentik reachable, `api.oidc.issuerURL` correct). Check the api log
+for `OIDC` errors.
+
+### SpawnpointAPIReplicaDown
+
+One api replica has been down for 10 minutes; the others still serve.
+**What to do:** look at that pod (events, log). Usually a node problem; the PodDisruptionBudget keeps
+one replica. Delete the pod if it hangs.
+
+### SpawnpointReconcileErrors
+
+A reconciler keeps returning errors for 15 minutes (`controller_runtime_reconcile_errors_total`).
+**What to do:** Logs dashboard, panel "Reconciler errors by controller", then "Recent errors": the
+`error` field names the cause (Kubernetes API, Agones, a conflict that does not resolve, Steam for the
+token pool). Persistent RBAC errors (`forbidden`) mean the generated Role and the binary disagree:
+the chart and image versions must match.
+
+### SpawnpointAPIErrors
+
+More than `monitoring.rules.apiErrorRatio` (5 %) of the REST API requests answered 5xx for 10 minutes.
+**What to do:** Overview "Requests by status code" shows which operation; the api log has
+`Handler failed` / `Kubernetes API call failed` lines with the call. 503 usually means the Kubernetes
+API or the cache is unavailable.
+
+### SpawnpointNoReadyServers
+
+A template with `bufferSize > 0` has had no Ready game server for `noReadyServersFor` (10 minutes).
+The next lease waits in `Allocating` or fails.
+**What to do:** `kubectl -n cs2 get servertemplate <template> -o yaml` (conditions `Ready`,
+`BuildSelected`, `PoolExhausted`), then the Fleet and its GameServers. Typical causes: all servers
+allocated and `fleetMaxReplicas` or the MetalLB pool reached (`PoolExhausted=True`, the stack's
+MetalLB alerts), pods unschedulable on the game server node (CPU), no active build
+(`NoActiveBuild`), snapshot missing, or servers stuck in `token-claim` (see
+SpawnpointSteamPoolExhausted). The Game servers dashboard shows pods that are not running.
+
+### SpawnpointLeaseFailed
+
+At least one ServerLease went to `Failed` in the last 10 minutes.
+**What to do:** `kubectl -n cs2 get serverleases --sort-by=.metadata.creationTimestamp`; the
+`Allocated`/`Ready` condition of the failed lease names the reason (no Ready server, TTL above the
+template's maximum, unknown template, allocation error). One failure during a rush is expected when
+the buffer is empty; repeated ones need SpawnpointNoReadyServers' checks or a fix in Konventix'
+request.
+
+### SpawnpointAllocationSlow
+
+The 95th percentile from lease to Ready is above 60 s for 15 minutes. Allocation from a Ready
+server takes seconds; slow means leases wait for new servers (empty buffer) or the endpoint.
+**What to do:** raise the template's `bufferSize` for the event, check the Game servers dashboard for
+starting pods and the clone time.
+
+### SpawnpointBuildDrift
+
+A template runs an older build than the newest GameBuild for longer than `buildDriftFor` (60 minutes).
+A new CS2 update normally downloads, snapshots and verifies within about 15 minutes; clients on the
+new version cannot join old servers.
+**What to do:** `kubectl -n cs2 get gamebuilds` — the newest one: still `Downloading`/`Verifying`
+(Overview phase durations; the build Job log in the Logs dashboard), `Failed` (its conditions say
+why, see SpawnpointBuildFailed), or `Verified` while the template has `buildPolicy: manual` (promote
+it: `POST /v1/builds/{name}/promote`). Allocated servers keep their build until released; that is
+expected.
+
+### SpawnpointBuildFailed
+
+A GameBuild went to `Failed` in the last 15 minutes.
+**What to do:** `kubectl -n cs2 describe gamebuild <name>`: `Downloaded` (`JobFailed`,
+`BuildIDMismatch` = Steam is already further, the version watcher creates the next build),
+`SnapshotReady` (`SnapshotFailed`/`SnapshotTimeout`: Ceph), `Verified` (`VerificationFailed`,
+`ServerExited`, `VerificationTimeout`: the test pod's state is in the message). To retry, delete the
+GameBuild; the version watcher (or you) creates it again.
+
+### SpawnpointSteamPoolExhausted
+
+Every SteamServerAccount is assigned for 5 minutes: the next game server waits in `token-claim`.
+**What to do:** check `kubectl -n cs2 get steamserveraccounts`: the pool grows to
+`max(fleetMaxReplicas, bufferSize) + reserve`; if it does not, the controller cannot create accounts
+(Steam API errors, missing key, Valve's limit of 1000) — see SpawnpointSteamAPIErrors. In an
+emergency a template can run with `steamToken: disabled` (LAN only, spec §19).
+
+### SpawnpointSteamAccountsFailed
+
+SteamServerAccounts have been `Failed` for 30 minutes (their Steam account vanished, e.g. deleted
+on the Steam website).
+**What to do:** they are surplus and get deleted after `--steam-pool-shrink-delay`; the pool creates
+replacements. If they keep coming back, someone deletes accounts by hand on the Steam account.
+
+### SpawnpointSteamAPIErrors
+
+Steam Web API calls of one method keep failing for 15 minutes.
+**What to do:** controller log (`steam` errors): 401/403 means the key in `spawnpoint-steam` is
+invalid or revoked (OpenBAO `workloads/konventix/social`), 429 rate limiting (it backs off by
+itself), 5xx/timeouts a Steam outage (servers with a token keep running; new ones need a free
+account from the pool).
+
+### SpawnpointWebhookFailing
+
+Webhook deliveries to Konventix (`kind` lease or build) have failed for 15 minutes; Spawnpoint
+retries with backoff.
+**What to do:** controller log `Webhook delivery failed, retrying` has the status or error. Check the
+Konventix receiver (`controller.webhook.url`), the shared HMAC secret (signature rejected = 401/403)
+and the NetworkPolicy of Konventix. Konventix still sees the state through the REST API and SSE.
+
+### SpawnpointWebhookGaveUp
+
+At least one event was not delivered within `--webhook-give-up` (default 1h) and was dropped
+(Warning event `WebhookGaveUp` on the object).
+**What to do:** fix the cause as for SpawnpointWebhookFailing; Konventix must reconcile the affected
+leases by reading them (`GET /v1/leases/{id}`) — the event is not resent.
+
+## 5. Logs
+
+Every Spawnpoint container logs one JSON object per line to stdout (zap, controller-runtime): the
+chart passes `--zap-devel=false --zap-encoder=json --zap-log-level=<log.level>` to controller, api
+and version watcher, and the controller passes the same `--zap-*` flags on to the containers it
+creates (`verifier` and `fake-cs2` in verification pods, `rcon-init`, `token-claim`, `sidecar` in
+game server pods). VLAgent ships the pod logs to VictoriaLogs.
+
+Fields: `ts`, `level` (`info`, `error`, `debug` for `V(1)`), `logger` (`setup`, `api`, `audit`,
+`api.internal`, `sidecar`, `token-claim`, `build-verifier`, `version-watcher`, …), `msg` (`_msg` in VictoriaLogs), `caller`, `error`, `stacktrace` (errors
+only), plus the key/value pairs of the line (`controller`, `reconcileID`, `lease`, `template`,
+`client`, …) and VLAgent's `kubernetes.*` fields. Never in a log line: RCON passwords, GSLTs, the
+Steam Web API key, bearer tokens (spec §16 rules 10 and 12; the audit lines name client, lease,
+account and outcome only). The `cs2` container (game server output) and the build Job's `build`
+container (steamcmd) are plain text.
+
+LogsQL examples (Grafana Explore, datasource VictoriaLogs):
+
+```logsql
+# Everything of Spawnpoint in cs2 (not the game servers' own output)
+kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier)
+
+# Errors of the last hour, newest first
+kubernetes.pod_namespace:"cs2" AND level:error | sort by (_time) desc | limit 100
+
+# Reconcile errors of the lease controller
+kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:controller AND _msg:"Reconciler error" AND controller:serverlease
+
+# Who read the credentials of a lease (audit)
+kubernetes.pod_namespace:"cs2" AND logger:audit AND _msg:"Credentials requested" AND lease:"<lease name>"
+
+# Token claims that were not granted
+kubernetes.pod_namespace:"cs2" AND logger:audit AND _msg:~"Token claim" AND NOT result:granted
+
+# The sidecar of one game server
+kubernetes.pod_namespace:"cs2" AND kubernetes.pod_name:"cs2-competitive-abcde-fghij" AND kubernetes.container_name:sidecar
+
+# Webhook problems per event type
+kubernetes.pod_namespace:"cs2" AND _msg:in("Webhook delivery failed, retrying", "Gave up on webhook") | stats by (type) count()
+
+# steamcmd output of a build Job
+kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:build AND kubernetes.pod_name:~"cs2-20412345-build"
+```
