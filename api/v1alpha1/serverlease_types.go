@@ -186,7 +186,8 @@ type ServerLeaseStatus struct {
 // +kubebuilder:printcolumn:name="GameServer",type=string,JSONPath=`.status.gameServerName`
 // +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.endpoint.host`
 // +kubebuilder:printcolumn:name="Build",type=string,JSONPath=`.status.build`,priority=1
-// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=`.status.expiresAt`
+// Expires is a string, not a date: kubectl renders a future date as <invalid>.
+// +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`,description="status.expiresAt (RFC 3339, UTC)"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="ServerLease name must be at most 63 characters (used as label value on the GameServer)"
 

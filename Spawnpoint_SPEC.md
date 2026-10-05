@@ -107,7 +107,7 @@ Konventionen für alle vier CRDs:
 * Status-Subresource, `status.conditions` als `[]metav1.Condition`, `status.observedGeneration`.
 * `status.phase` als Enum mit den hier genannten Werten. Phasen sind eine Zusammenfassung, Entscheidungen im Code treffen Conditions und Felder.
 * Validierung möglichst per OpenAPI-Schema und CEL (`x-kubernetes-validations`) direkt im CRD, ohne Admission-Webhook.
-* Printer-Columns für `kubectl get` (Phase, wichtige Felder, Alter). Kurznamen: `stpl` (ServerTemplate), `sl` (ServerLease), `gb` (GameBuild), `ssa` (SteamServerAccount).
+* Printer-Columns für `kubectl get` (Phase, wichtige Felder, Alter). Zeitpunkte in der Zukunft (`expiresAt` des Leases) als `type=string` (RFC 3339), weil kubectl künftige `date`-Werte als `<invalid>` anzeigt; `type=date` nur für vergangene Zeitpunkte wie das Alter. Kurznamen: `stpl` (ServerTemplate), `sl` (ServerLease), `gb` (GameBuild), `ssa` (SteamServerAccount).
 
 ### 5.0 Warum CRDs
 

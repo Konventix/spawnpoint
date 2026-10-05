@@ -33,9 +33,10 @@ spec:
       name: Build
       priority: 1
       type: string
-    - jsonPath: .status.expiresAt
+    - description: status.expiresAt (RFC 3339, UTC)
+      jsonPath: .status.expiresAt
       name: Expires
-      type: date
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
