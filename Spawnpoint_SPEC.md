@@ -792,6 +792,8 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 
 |#|Inhalt|Ergebnis|
 |-|-|-|
+**Stand 06.10.2026:** M0–M10 umgesetzt und auf dem echten Cluster in Betrieb (Release `0.1.0-rc.8`, Vertrag `api-v0.2.3`): Entwicklung in `spawnpoint-dev`/`cs2-dev`, Produktion in `spawnpoint`/`cs2` (noch ohne Template). M10 (Konventix-Treiber) ist auf Konventix-Seite gebaut; ein erster Test-Match lief am 05.10.2026 Ende-zu-Ende (Lease → TMT2-Match → `live`). Zusätzlich erledigt: Build- und Snapshot-Retention, RCON-Passwort über den internen Endpunkt, Namespaces und Rancher-Projekte, Monitoring (Alerts, Dashboards), Status-Oberfläche, API über internen Ingress, Steam-Ausfall-Test (Serverseite), Lastmessung mit Bots, CI-e2e auf kind. Offen vor der LAN: Test mit echten Spielern (Client-Beitritt ohne Steam, Last mit 10 Spielern, Valve-Update während des Spiels), Kapazität (ein Gameserver-Node = 5 Server), Produktions-Template, Webhook-URL von Konventix.
+
 |M0|Repo, `kubebuilder init`, CI mit `make test`, kind-Setup mit Agones, CLAUDE.md|Grüne Pipeline mit leerem Projekt|
 |M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer. **Erledigt im Prototyp** (`../prototype/`), ca. 25 s bis `Ready`|
 |M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt. **Erledigt 05.10.2026:** Vollinstallation 520 s, Snapshot 3 s, Fleet-Patch bis neuer Server `Ready` rund 40 s. Der `Allocated`-Server blieb auf dem alten Snapshot, der `Ready`-Server wurde sofort ersetzt. Delta-Update anonym nicht möglich (Abschnitt 8)|

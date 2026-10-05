@@ -27,4 +27,13 @@ All cluster targets use `bin/kind.kubeconfig`; nothing touches `~/.kube`.
 
 ## Status
 
-M0 (scaffold, CI, kind setup). No APIs yet; see spec §14 for the milestone plan.
+Running on the SXLAN RKE2 cluster since 2026-10-05 (release `0.1.0-rc.8`, API contract `api-v0.2.3`):
+
+| Environment | Spawnpoint | Game servers | Status page | API |
+|---|---|---|---|---|
+| Production | namespace `spawnpoint` | `cs2` | https://spawnpoint.cloud.sxcs.de | https://spawnpoint-api.cloud.sxcs.de |
+| Development | namespace `spawnpoint-dev` | `cs2-dev` | https://spawnpoint-dev.cloud.sxcs.de | https://spawnpoint-api-dev.cloud.sxcs.de |
+
+All milestones of spec §14 are implemented; see spec §14 for what is still open before the LAN.
+Operations: [`docs/operations.md`](docs/operations.md), event day: [`docs/lan-runbook.md`](docs/lan-runbook.md),
+deployment: [`docs/deployment.md`](docs/deployment.md), Konventix: [`docs/konventix-integration.md`](docs/konventix-integration.md).
