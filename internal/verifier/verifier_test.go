@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,8 +186,31 @@ func TestRunWrongPassword(t *testing.T) {
 
 func TestRunUnrecognisedOutput(t *testing.T) {
 	addr := startFake(t, &rcon.Server{Password: testPassword, Handler: func(string) string { return unknownVersion }})
-	r := Run(context.Background(), Options{Address: addr, Password: testPassword, Timeout: 10 * time.Second})
+	r := Run(context.Background(), Options{Address: addr, Password: testPassword, Timeout: 2 * time.Second,
+		RetryInterval: 100 * time.Millisecond})
 	if r.Version != "" || r.Error == "" || r.Raw != unknownVersion {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// TestRunWaitsForTheLevel mirrors real CS2 (2026-10-05): RCON answers while the map still loads,
+// and "status" has no version line until the level runs.
+func TestRunWaitsForTheLevel(t *testing.T) {
+	loading := "Server:  Inactive\nClient:  Disconnected\n----- Status -----\nQueued   :  game\n@ Current  :  levelload\n"
+	ready := "Server:  Running [0.0.0.0:27015]\nversion  : 1.41.0.9/14109 9842 secure  public\n"
+	var calls atomic.Int32
+	addr := startFake(t, &rcon.Server{Password: testPassword, Handler: func(cmd string) string {
+		if cmd != "status" {
+			return unknownVersion
+		}
+		if calls.Add(1) < 3 {
+			return loading
+		}
+		return ready
+	}})
+	r := Run(context.Background(), Options{Address: addr, Password: testPassword, Timeout: 10 * time.Second,
+		RetryInterval: 50 * time.Millisecond})
+	if r.Version != "1.41.0.9" || r.Error != "" {
 		t.Fatalf("got %+v", r)
 	}
 }

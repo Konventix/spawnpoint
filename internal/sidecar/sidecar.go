@@ -40,6 +40,7 @@ import (
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
 )
 
 // SDK is the part of the Agones Go SDK (agones.dev/agones/sdks/go) the sidecar uses. *sdk.SDK
@@ -209,8 +210,9 @@ func waitPublicIP(ctx context.Context, sdk SDK, interval time.Duration) (string,
 	}
 }
 
-// waitRCON retries an RCON login and "status" until the server answers with a non-empty response
-// (CS2 accepts RCON only once the map is loaded).
+// waitRCON retries an RCON login and "status" until the level runs: CS2 already answers RCON while
+// it loads the map ("Server:  Inactive", "@ Current  :  levelload") and prints the
+// "version : ..." line of "status" only once the level is up (real run 2026-10-05).
 func waitRCON(ctx context.Context, o Options, password string) error {
 	log := logr.FromContextOrDiscard(ctx)
 	ctx, cancel := context.WithTimeout(ctx, o.ReadyTimeout)
@@ -220,9 +222,11 @@ func waitRCON(ctx context.Context, o Options, password string) error {
 	for attempt := 1; ; attempt++ {
 		out, err := status(ctx, o, password)
 		switch {
-		case err == nil && strings.TrimSpace(out) != "":
-			log.Info("Server answered RCON status", "attempt", attempt)
+		case err == nil && levelRunning(out):
+			log.Info("Server answered RCON status with a running level", "attempt", attempt)
 			return nil
+		case err == nil && strings.TrimSpace(out) != "":
+			lastErr = errors.New("RCON status answered, level not running yet")
 		case err == nil:
 			lastErr = errors.New("RCON status returned an empty response")
 		case errors.Is(err, rcon.ErrAuthFailed):
@@ -246,6 +250,13 @@ func waitRCON(ctx context.Context, o Options, password string) error {
 		case <-time.After(o.PollInterval):
 		}
 	}
+}
+
+// levelRunning reports whether a CS2 "status" output shows a running level, i.e. carries the
+// "version : x.y.z.w/..." line (same rule as the build verifier).
+func levelRunning(out string) bool {
+	v, _ := verifier.ParseVersion(out)
+	return v != ""
 }
 
 func status(ctx context.Context, o Options, password string) (string, error) {

@@ -237,6 +237,30 @@ func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 	}
 }
 
+// TestRunNotReadyWhileLevelLoads mirrors real CS2 (2026-10-05): RCON answers "status" while the map
+// still loads, without a version line. That must not mark the GameServer Ready.
+func TestRunNotReadyWhileLevelLoads(t *testing.T) {
+	sdk := newFakeSDK()
+	sdk.setAddress("10.99.142.112")
+	loading := "Server:  Inactive\nClient:  Disconnected\n----- Status -----\nQueued   :  game\n@ Current  :  levelload\n"
+	o := testOptions(t, "")
+	if _, err := WritePassword(o.PasswordFile); err != nil {
+		t.Fatal(err)
+	}
+	password, err := ReadPassword(o.PasswordFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.RCONAddress = startServer(t, password, func(string) string { return loading })
+	o.ReadyTimeout = 300 * time.Millisecond
+	if err := Run(context.Background(), sdk, o); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Run = %v, want ErrNotReady", err)
+	}
+	if ready, _, _ := sdk.state(); ready != 0 {
+		t.Fatal("Ready while the level was still loading")
+	}
+}
+
 func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 	sdk := newFakeSDK()
 	sdk.setAddress("10.99.142.113")

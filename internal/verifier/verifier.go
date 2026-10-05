@@ -144,6 +144,7 @@ func Run(ctx context.Context, o Options) Result {
 
 	authFailures := 0
 	var lastErr error
+	var lastRaw string
 	for attempt := 1; ; attempt++ {
 		out, err := attemptVersion(ctx, o)
 		switch {
@@ -153,11 +154,16 @@ func Run(ctx context.Context, o Options) Result {
 				log.Info("Server answered RCON version", "version", version, "attempt", attempt)
 				return Result{Version: version, Raw: raw}
 			}
+			// The server answered, but not with a version yet: CS2 answers RCON while it still
+			// loads the map ("Server:  Inactive", "@ Current  :  levelload") and only prints the
+			// version line of "status" once the level runs (real run 2026-10-05). Keep trying until
+			// the deadline; the last answer goes into the result.
+			lastRaw = raw
 			if raw != "" {
-				// The server answered, but not with a version: retrying will not change that.
-				return Result{Raw: raw, Error: "RCON version answered without a recognisable version number"}
+				lastErr = errors.New("RCON answered without a recognisable version number yet")
+			} else {
+				lastErr = errors.New("RCON version returned an empty response")
 			}
-			lastErr = errors.New("RCON version returned an empty response")
 		case errors.Is(err, rcon.ErrAuthFailed):
 			authFailures++
 			lastErr = err
@@ -172,7 +178,7 @@ func Run(ctx context.Context, o Options) Result {
 		}
 		select {
 		case <-ctx.Done():
-			return Result{Error: truncate(fmt.Sprintf("no RCON version answer within %s after %d attempts, last error: %v",
+			return Result{Raw: lastRaw, Error: truncate(fmt.Sprintf("no RCON version answer within %s after %d attempts, last error: %v",
 				o.Timeout, attempt, lastErr), maxErrBytes)}
 		case <-time.After(retry):
 		}
