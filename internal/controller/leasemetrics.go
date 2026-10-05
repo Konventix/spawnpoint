@@ -33,14 +33,14 @@ var allocationDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "spawnpoint_allocation_duration_seconds",
 	Help:    "Time from creating a ServerLease until it is Ready.",
 	Buckets: []float64{1, 2, 5, 10, 20, 30, 60, 120, 300, 600},
-}, []string{"template"})
+}, []string{metricLabelTemplate})
 
 func init() {
 	metrics.Registry.MustRegister(allocationDuration)
 }
 
 var leasesDesc = prometheus.NewDesc("spawnpoint_leases",
-	"Number of ServerLeases by phase and template.", []string{"phase", "template"}, nil)
+	"Number of ServerLeases by phase and template.", []string{metricLabelPhase, metricLabelTemplate}, nil)
 
 // leasePhases are reported for every template that has a lease, zero if none is in that phase.
 var leasePhases = []spawnpointv1alpha1.LeasePhase{

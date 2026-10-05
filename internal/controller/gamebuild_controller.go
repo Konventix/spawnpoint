@@ -539,6 +539,7 @@ func (r *GameBuildReconciler) patchStatus(ctx context.Context, gb *spawnpointv1a
 		gb.Status = before.Status
 		return false, err
 	}
+	observeBuildPhase(&before.Status, &gb.Status, time.Now())
 	return true, nil
 }
 

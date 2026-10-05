@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -77,6 +78,8 @@ func TestProblemTypesMatchTheContract(t *testing.T) {
 func TestHealthReadinessMetrics(t *testing.T) {
 	synced := false
 	h := newHarness(t, func(s *Server) { s.CacheSynced = func() bool { return synced } })
+	unready := testutil.ToFloat64(requestsTotal.WithLabelValues("getReadyz", "503"))
+	healthz := testutil.CollectAndCount(requestDuration, "spawnpoint_api_request_duration_seconds")
 	h.expect(h.do(http.MethodGet, "/healthz", nil, withoutToken()), http.StatusOK, "")
 	resp := h.do(http.MethodGet, "/readyz", nil, withoutToken())
 	if resp.code != http.StatusServiceUnavailable || !strings.Contains(string(resp.body), "caches") {
@@ -88,6 +91,16 @@ func TestHealthReadinessMetrics(t *testing.T) {
 	resp = h.do(http.MethodGet, "/metrics", nil, withoutToken())
 	if resp.code != http.StatusOK || !strings.Contains(string(resp.body), "spawnpoint_api_requests_total") {
 		t.Fatalf("metrics: %d", resp.code)
+	}
+	// spawnpoint_api_requests_total{operation,code} and the duration histogram (spec §13).
+	if got := testutil.ToFloat64(requestsTotal.WithLabelValues("getReadyz", "503")); got != unready+1 {
+		t.Errorf("spawnpoint_api_requests_total{operation=getReadyz,code=503} = %v, want %v", got, unready+1)
+	}
+	if !strings.Contains(string(resp.body), `spawnpoint_api_request_duration_seconds_count{operation="getHealthz"}`) {
+		t.Errorf("no duration histogram for getHealthz")
+	}
+	if got := testutil.CollectAndCount(requestDuration, "spawnpoint_api_request_duration_seconds"); got < max(healthz, 2) {
+		t.Errorf("duration histogram has %d series, want getHealthz and getReadyz", got)
 	}
 
 	notLoaded := newHarness(t, func(s *Server) { s.Verifier = &stubVerifier{} })

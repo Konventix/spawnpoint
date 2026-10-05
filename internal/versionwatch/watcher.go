@@ -45,8 +45,8 @@ type Options struct {
 // EnsureGameBuild makes sure GameBuild "<game>-<buildID>" exists in the namespace. It returns true
 // if it created it. An existing GameBuild of that name counts as success, whatever its state:
 // the name is the idempotency key (spec §6.4).
-// TODO: export spawnpoint_build_latest (spec §13) from the controller once it has the newest
-// GameBuild at hand; this short-lived CronJob pod is not scraped.
+// This short-lived CronJob pod is not scraped: the controller derives spawnpoint_build_latest
+// (spec §13) from the GameBuilds instead.
 func EnsureGameBuild(ctx context.Context, c client.Client, namespace string, game spawnpointv1alpha1.Game,
 	appID int32, branch, buildID string) (bool, error) {
 	if !digits.MatchString(buildID) {

@@ -45,6 +45,9 @@ const testTemplate = "cs2-competitive"
 // testPullSecrets are the --image-pull-secrets of the test configs.
 var testPullSecrets = []corev1.LocalObjectReference{{Name: "spawnpoint-registry-pull"}}
 
+// testLogArgs are the --zap-* flags the controller passes on to the containers it creates.
+var testLogArgs = []string{"--zap-devel=false", "--zap-encoder=json"}
+
 var _ = Describe("ServerTemplate Controller", func() {
 	var (
 		ns       string
@@ -114,6 +117,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(pod.InitContainers).To(HaveLen(1))
 		Expect(pod.InitContainers[0].Image).To(Equal(testSpawnpointImage))
 		Expect(pod.InitContainers[0].Args).To(ContainElement("--role=" + RoleRCONInit))
+		Expect(pod.InitContainers[0].Args).To(ContainElements(testLogArgs))
 		Expect(pod.Containers).To(HaveLen(2))
 		cs2 := pod.Containers[0]
 		Expect(cs2.Name).To(Equal(cs2Container))
@@ -139,6 +143,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		side := pod.Containers[1]
 		Expect(side.Name).To(Equal(sidecarContainer))
 		Expect(side.Args).To(ContainElements("--role="+RoleSidecar, "--rcon-password-file="+RCONPasswordFile))
+		Expect(side.Args).To(ContainElements(testLogArgs), "sidecar logs like the controller (JSON)")
 		for _, c := range append(pod.InitContainers, side) {
 			Expect(c.Resources.Limits).To(Equal(c.Resources.Requests), "container %s", c.Name)
 			Expect(c.VolumeMounts).To(ContainElement(HaveField("MountPath", saTokenPath)), "container %s", c.Name)
@@ -185,7 +190,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(claim.Name).To(Equal(tokenClaimContainer), "the token comes first")
 		Expect(claim.Image).To(Equal(testSpawnpointImage))
 		Expect(claim.Args).To(ConsistOf("--role="+RoleTokenClaim, "--internal-api-url=http://spawnpoint-api.cs2.svc:8082",
-			"--internal-token-file="+InternalTokenFile, "--steam-token-file="+SteamTokenFile))
+			"--internal-token-file="+InternalTokenFile, "--steam-token-file="+SteamTokenFile, "--zap-devel=false", "--zap-encoder=json"))
 		Expect(claim.Env).To(ConsistOf(corev1.EnvVar{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"}}}))
 		Expect(claim.VolumeMounts).To(ContainElements(
@@ -472,6 +477,7 @@ func newTestTemplateReconciler(recorder *events.FakeRecorder) *ServerTemplateRec
 			SteamToken:       spawnpointv1alpha1.SteamTokenDisabled,
 			InternalAPIURL:   "http://spawnpoint-api.cs2.svc:8082",
 			ImagePullSecrets: testPullSecrets,
+			LogArgs:          testLogArgs,
 		},
 	}
 }

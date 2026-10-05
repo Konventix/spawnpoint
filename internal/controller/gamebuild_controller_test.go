@@ -111,9 +111,11 @@ var _ = Describe("GameBuild Controller", func() {
 		By("finishing the Job while its pod still exists")
 		buildPod := createBuildPod(ns, job.Name, 0, "buildid 20412345 installed")
 		markJobComplete(job)
+		downloads := buildDurationCount("Downloading")
 		reconcileBuild(r, gb)
 		gb = getBuild(gb)
 		Expect(gb.Status.Phase).To(Equal(spawnpointv1alpha1.GameBuildPhaseSnapshotting))
+		Expect(buildDurationCount("Downloading")).To(Equal(downloads+1), "spawnpoint_build_duration_seconds{phase=Downloading}")
 		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionDownloaded, metav1.ConditionTrue, ReasonJobSucceeded)
 		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionSnapshotReady, metav1.ConditionFalse, ReasonWaitingForBuildPod)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPod), &corev1.Pod{}))).
@@ -139,10 +141,12 @@ var _ = Describe("GameBuild Controller", func() {
 		By("moving to Verifying with a test pod when the snapshot is ready")
 		snap.Status = &snapshotv1.VolumeSnapshotStatus{ReadyToUse: new(true)}
 		Expect(k8sClient.Status().Update(ctx, snap)).To(Succeed())
+		snapshots := buildDurationCount("Snapshotting")
 		res = reconcileBuild(r, gb)
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 		gb = getBuild(gb)
 		Expect(gb.Status.Phase).To(Equal(spawnpointv1alpha1.GameBuildPhaseVerifying))
+		Expect(buildDurationCount("Snapshotting")).To(Equal(snapshots + 1))
 		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionSnapshotReady, metav1.ConditionTrue, ReasonSnapshotReadyToUse)
 		expectCondition(gb, spawnpointv1alpha1.GameBuildConditionVerified, metav1.ConditionUnknown, ReasonVerificationRunning)
 		Expect(gb.Status.FinishedAt).To(BeNil())
@@ -340,6 +344,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 			VerifyCPU:           resource.MustParse("2"),
 			VerifyMemory:        resource.MustParse("4Gi"),
 			ImagePullSecrets:    testPullSecrets,
+			LogArgs:             testLogArgs,
 		},
 	}
 }

@@ -131,7 +131,8 @@ var _ = Describe("GameBuild verification", func() {
 		))
 		Expect(check.Name).To(Equal(verifierContainer))
 		Expect(check.Image).To(Equal(testSpawnpointImage))
-		Expect(check.Args).To(Equal([]string{"--role=build-verifier", "--rcon-address=127.0.0.1:27015", "--rcon-timeout=13m30s"}))
+		Expect(check.Args).To(Equal([]string{"--role=build-verifier", "--rcon-address=127.0.0.1:27015", "--rcon-timeout=13m30s",
+			"--zap-devel=false", "--zap-encoder=json"}))
 		Expect(check.Env).To(Equal([]corev1.EnvVar{rconPasswordEnv(verifier.PasswordEnv, secret.Name)}))
 		Expect(check.Resources.Requests).To(Equal(check.Resources.Limits))
 

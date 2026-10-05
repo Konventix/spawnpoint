@@ -28,7 +28,7 @@ import (
 )
 
 var steamAccountsDesc = prometheus.NewDesc("spawnpoint_steam_accounts",
-	"Number of SteamServerAccounts by phase (Pending: no Steam account yet).", []string{"phase"}, nil)
+	"Number of SteamServerAccounts by phase (Pending: no Steam account yet).", []string{metricLabelPhase}, nil)
 
 // steamAccountPhases are always reported, zero if no account is in that phase.
 var steamAccountPhases = []string{

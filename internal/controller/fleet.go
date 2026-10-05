@@ -258,6 +258,7 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 		if tokenRequired {
 			server.Args = append(server.Args, "--steam-token-file="+SteamTokenFile)
 		}
+		server.Args = append(server.Args, cfg.LogArgs...)
 		server.Env = nil
 		// No token mount here: Agones hides the token in the game server container itself.
 		server.VolumeMounts = []corev1.VolumeMount{
@@ -289,7 +290,7 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 			InitContainers: []corev1.Container{{
 				Name:                     rconInitContainer,
 				Image:                    cfg.SpawnpointImage,
-				Args:                     []string{"--role=" + RoleRCONInit, "--rcon-password-file=" + RCONPasswordFile},
+				Args:                     withLogArgs(cfg.LogArgs, "--role="+RoleRCONInit, "--rcon-password-file="+RCONPasswordFile),
 				Resources:                guaranteed(sidecarCPU, sidecarMemory),
 				VolumeMounts:             []corev1.VolumeMount{sharedMount, noTokenMount},
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
@@ -300,12 +301,12 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 				{
 					Name:  sidecarContainer,
 					Image: cfg.SpawnpointImage,
-					Args: []string{
-						"--role=" + RoleSidecar,
+					Args: withLogArgs(cfg.LogArgs,
+						"--role="+RoleSidecar,
 						fmt.Sprintf("--rcon-address=127.0.0.1:%d", GamePort),
-						"--rcon-password-file=" + RCONPasswordFile,
-						"--public-ip-file=" + PublicIPFile,
-					},
+						"--rcon-password-file="+RCONPasswordFile,
+						"--public-ip-file="+PublicIPFile,
+					),
 					Resources:                guaranteed(sidecarCPU, sidecarMemory),
 					VolumeMounts:             []corev1.VolumeMount{sharedMount, noTokenMount},
 					TerminationMessagePolicy: corev1.TerminationMessageReadFile,
@@ -363,12 +364,12 @@ func addTokenClaim(pod *corev1.PodSpec, cfg FleetConfig, sharedMount, noTokenMou
 	claim := corev1.Container{
 		Name:  tokenClaimContainer,
 		Image: cfg.SpawnpointImage,
-		Args: []string{
-			"--role=" + RoleTokenClaim,
-			"--internal-api-url=" + cfg.InternalAPIURL,
-			"--internal-token-file=" + InternalTokenFile,
-			"--steam-token-file=" + SteamTokenFile,
-		},
+		Args: withLogArgs(cfg.LogArgs,
+			"--role="+RoleTokenClaim,
+			"--internal-api-url="+cfg.InternalAPIURL,
+			"--internal-token-file="+InternalTokenFile,
+			"--steam-token-file="+SteamTokenFile,
+		),
 		Env: []corev1.EnvVar{{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"},
 		}}},

@@ -69,6 +69,15 @@ type FleetConfig struct {
 	InternalAPIURL string
 	// ImagePullSecrets of the game server pods (Spawnpoint image in rcon-init, sidecar, token-claim).
 	ImagePullSecrets []corev1.LocalObjectReference
+	// LogArgs are the controller's own --zap-* flags, passed on to rcon-init, sidecar, token-claim
+	// (and fake-cs2), so they log like the controller (JSON in the cluster).
+	LogArgs []string
+}
+
+// withLogArgs returns args followed by the log flags. It always copies, so containers never share
+// a backing array.
+func withLogArgs(logArgs []string, args ...string) []string {
+	return append(args, logArgs...)
 }
 
 // Validate reports configuration errors that would make every fleet fail.

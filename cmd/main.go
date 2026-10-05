@@ -255,11 +255,23 @@ func main() {
 			"(Warning event WebhookGaveUp, metric spawnpoint_webhook_failures_total).")
 	opts := zap.Options{
 		Development: true,
+		// Log lines go to stdout, which the cluster's log collector ships (spec §13).
+		DestWriter: os.Stdout,
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	// The containers the controller creates (verifier, rcon-init, sidecar, token-claim) get the
+	// same --zap-* flags, so they log like the controller: JSON in the cluster (the chart sets
+	// --zap-devel=false --zap-encoder=json), console output in local runs.
+	var logArgs []string
+	flag.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "zap-") {
+			logArgs = append(logArgs, "--"+f.Name+"="+f.Value.String())
+		}
+	})
+	buildCfg.LogArgs = logArgs
 
 	switch role {
 	case roleController:
@@ -327,6 +339,7 @@ func main() {
 	fleetCfg.CS2Image = buildCfg.CS2Image
 	fleetCfg.SpawnpointImage = buildCfg.SpawnpointImage
 	fleetCfg.ImagePullSecrets = buildCfg.ImagePullSecrets
+	fleetCfg.LogArgs = buildCfg.LogArgs
 	fleetCfg.MaxReplicas = int32(min(fleetMaxReplicas, math.MaxInt32)) //nolint:gosec // bounded above
 	fleetCfg.SteamToken = spawnpointv1alpha1.SteamTokenPolicy(steamToken)
 	if err := fleetCfg.Validate(); err != nil {
@@ -523,6 +536,10 @@ func main() {
 	}
 	if err := controller.RegisterSteamAccountMetrics(mgr.GetClient(), namespace); err != nil {
 		setupLog.Error(err, "Failed to register Steam account metrics")
+		os.Exit(1)
+	}
+	if err := controller.RegisterTemplateMetrics(mgr.GetClient(), namespace); err != nil {
+		setupLog.Error(err, "Failed to register template and build metrics")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

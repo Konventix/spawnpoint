@@ -175,6 +175,7 @@ func newVerifyPod(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig, snapshotNam
 			"--install-dir=" + installDir,
 			"--app-id=" + strconv.Itoa(int(gb.Spec.SteamAppID)),
 		}
+		server.Args = append(server.Args, cfg.LogArgs...)
 		server.Env = []corev1.EnvVar{rconPasswordEnv(verifier.PasswordEnv, name)}
 	}
 
@@ -205,11 +206,11 @@ func newVerifyPod(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig, snapshotNam
 				{
 					Name:  verifierContainer,
 					Image: cfg.SpawnpointImage,
-					Args: []string{
-						"--role=" + RoleBuildVerifier,
+					Args: withLogArgs(cfg.LogArgs,
+						"--role="+RoleBuildVerifier,
 						fmt.Sprintf("--rcon-address=127.0.0.1:%d", rconPort),
-						"--rcon-timeout=" + verifierTimeout(cfg.VerifyTimeout).String(),
-					},
+						"--rcon-timeout="+verifierTimeout(cfg.VerifyTimeout).String(),
+					),
 					Env:                      []corev1.EnvVar{rconPasswordEnv(verifier.PasswordEnv, name)},
 					Resources:                guaranteed(verifierCPU, verifierMemory),
 					TerminationMessagePolicy: corev1.TerminationMessageReadFile,
