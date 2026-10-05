@@ -1,5 +1,17 @@
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spawnpoint-api
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: spawnpoint-api
@@ -8,7 +20,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
   - secrets
+  verbs:
+  - get
+- apiGroups:
+  - agones.dev
+  resources:
+  - gameservers
   verbs:
   - get
 - apiGroups:
@@ -39,3 +58,16 @@ rules:
   - list
   - patch
   - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts/status
+  verbs:
+  - patch

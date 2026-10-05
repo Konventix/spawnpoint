@@ -83,7 +83,7 @@ backwards compatible while the other release runs an older version.
 | Key | Default | Note |
 | --- | --- | --- |
 | `image.repository` / `tag` / `digest` | `registry.sxcs.de/spawnpoint/spawnpoint`, appVersion, pinned by the release | When pinning `image.tag` by hand, set `image.digest: ""` too. |
-| `imagePullSecrets` | `[]` | The chart's own pods; see section 4 for the pods the controller creates. |
+| `imagePullSecrets` | `[]` | The chart's own pods, and via `--image-pull-secrets` the pods the controller creates with the Spawnpoint image (verification pod, game server pods). |
 | `images.cs2`, `images.steamcmd` | `joedwards32/cs2@sha256:f7f5…` | `--cs2-image`, `--steamcmd-image`, version watcher. Must match the embedded `entry.sh`. |
 | `crds.install` | `true` | One owner per cluster, above. |
 | `controller.goldenPVC.{name,create,storageClass,size}` | `cs2-golden`, `false`, `ceph-rbd-retain`, `200Gi` | |
@@ -91,9 +91,10 @@ backwards compatible while the other release runs an older version.
 | `controller.metallbAddressPool`, `fleetMaxReplicas`, `leaseRetention` | `gameserver`, 40, 72h | |
 | `controller.build.nodeSelector` / `tolerations` | `{}` / `sxcs.de/workload=gameserver:NoSchedule` | |
 | `controller.webhook.{url,existingSecret,secretKey,giveUp}` | `""`, `spawnpoint-webhook`, `secret`, 1h | Empty url disables webhooks and the secret mount. |
-| `controller.steam.{existingSecret,secretKey,optional}` | `spawnpoint-steam`, `STEAM_API_KEY`, `true` | Env `STEAM_API_KEY` in the controller only (spec §12). |
+| `controller.steam.{existingSecret,secretKey,optional}` | `spawnpoint-steam`, `STEAM_API_KEY`, `true` | Env `STEAM_API_KEY` in the controller only (spec §12). Without a key the token pool does not run. |
+| `controller.steamToken` | `required` | `--steam-token`: templates without `steamToken` claim a GSLT (`required`) or start without (`disabled`, LAN; `values-dev.yaml` and kind until the key is there). |
 | `api.replicas`, `api.oidc.*`, `api.service.{name,port}` | 2, required, `spawnpoint-api`/80 | |
-| `api.internal.{enabled,port}` | `false`, 8081 | Internal endpoints (token claim, M8): extra container/Service port, reachable from pods in the namespace. The listener flag goes into `api.extraArgs`. |
+| `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim, M8, spec §7): `--internal-bind-address`, extra container/Service port reachable from pods in the namespace; the controller gets `--internal-api-url` for it. `false` passes `--internal-bind-address=` (off). The api then also has a ClusterRole `spawnpoint-api-<namespace>` with `tokenreviews` create, its only cluster-wide right. |
 | `versionWatcher.*` | enabled, `*/5 * * * *`, 730, cs2, public | |
 | `networkPolicy.*` | enabled, `[konventix]`, `[victoria-metrics]` | |
 | `log.level`, `log.encoder` | `info`, `json` | |
@@ -166,14 +167,11 @@ yet**, so no ExternalSecret can render there.
    ClusterSecretStore `openbao-cs2-dev`). Do not just add `cs2-dev` to `openbao-cs2`: everything with
    admin rights in `cs2-dev` (the agent's `spawnpoint-dev` kubeconfig) could then render the Steam Web
    API key. Until the identity exists, create the pull secret once by hand in `cs2-dev`.
-4. **Pull secret for the pods the controller creates** (open, needs a decision): the build
-   verification pod (ServiceAccount `default`) and the game server pods (Agones' `agones-sdk`
-   ServiceAccount) run the private Spawnpoint image (verifier, `rcon-init`, sidecar). The chart's
-   `imagePullSecrets` only covers its own pods. Options: a controller flag that adds an
-   `imagePullSecrets` entry to the pods it creates (small code change, preferred), or
-   `imagePullSecrets` on ServiceAccounts `default` and `agones-sdk` in the namespace (the latter is
-   created by the Agones bundle). Without one of them, builds stop at verification and fleets at
-   `ErrImagePull`; the chart itself installs and becomes ready either way.
+4. **Pull secret for the pods the controller creates** (resolved, M8): the build verification pod
+   and the game server pods (verifier, `rcon-init`, sidecar, `token-claim`) run the private
+   Spawnpoint image. The chart passes its `imagePullSecrets` to the controller as
+   `--image-pull-secrets`, which sets them on those pods; the same Secret must exist in the
+   namespace (step 3).
 5. **Authentik**: an OAuth2 provider/application for Spawnpoint (spec §19 point 4). Its issuer
    (`https://idp.sxcs.de/application/o/<slug>/`, trailing slash) and client id go into
    `api.oidc.issuerURL`/`api.oidc.audience`. The api only turns ready once it has loaded the JWKS, so
@@ -240,7 +238,8 @@ Same as above with `values.yaml` defaults, plus:
   at start; after a rotation restart it (`kubectl rollout restart` is not GitOps: bump a pod
   annotation via `controller.podAnnotations`).
 - Steam: Secret `spawnpoint-steam` (key `STEAM_API_KEY`) already exists in `cs2`
-  (`apps/spawnpoint/externalsecrets.yaml`); set `controller.steam.optional: false` once M8 needs it.
+  (`apps/spawnpoint/externalsecrets.yaml`); set `controller.steam.optional: false` now that M8 uses it
+  (`controller.steamToken: required` is the default).
 - Pin `version` exactly in production, like Konventix.
 
 ## 5. Local: kind

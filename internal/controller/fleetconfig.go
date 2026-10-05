@@ -18,8 +18,13 @@ package controller
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 )
 
 // Defaults for FleetConfig, matching the RKE2 cluster (spec §6.2).
@@ -34,6 +39,8 @@ const (
 	// DefaultServiceIPTimeout is how long a Service may wait for an IP before the template reports
 	// PoolExhausted.
 	DefaultServiceIPTimeout = time.Minute
+	// DefaultInternalAPIURL is the internal endpoint of the api role (spec §7) that token-claim calls.
+	DefaultInternalAPIURL = "http://spawnpoint-api.cs2.svc.cluster.local:8082"
 )
 
 // FleetConfig configures the template controller. It is filled from flags in cmd/main.go.
@@ -55,6 +62,13 @@ type FleetConfig struct {
 	// FakeServer replaces the cs2 container by the Spawnpoint image in the fake-cs2 role. Only for
 	// tests and kind.
 	FakeServer bool
+	// SteamToken is the steamToken policy of templates without their own (flag --steam-token).
+	// Empty means required.
+	SteamToken spawnpointv1alpha1.SteamTokenPolicy
+	// InternalAPIURL is the base URL of the internal API that token-claim calls.
+	InternalAPIURL string
+	// ImagePullSecrets of the game server pods (Spawnpoint image in rcon-init, sidecar, token-claim).
+	ImagePullSecrets []corev1.LocalObjectReference
 }
 
 // Validate reports configuration errors that would make every fleet fail.
@@ -76,6 +90,14 @@ func (c FleetConfig) Validate() error {
 	}
 	if c.ServiceIPTimeout <= 0 {
 		errs = append(errs, "service IP timeout must be positive")
+	}
+	switch c.SteamToken {
+	case "", spawnpointv1alpha1.SteamTokenRequired, spawnpointv1alpha1.SteamTokenDisabled:
+	default:
+		errs = append(errs, fmt.Sprintf("steam token policy %q is neither required nor disabled", c.SteamToken))
+	}
+	if u, err := url.Parse(c.InternalAPIURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs = append(errs, fmt.Sprintf("internal API URL %q must be an absolute http or https URL", c.InternalAPIURL))
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid fleet config: %s", strings.Join(errs, "; "))

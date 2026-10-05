@@ -35,6 +35,7 @@ rules:
   - create
   - delete
   - get
+  - update
 - apiGroups:
   - ""
   resources:
@@ -122,6 +123,7 @@ rules:
   - gamebuilds/finalizers
   - serverleases/finalizers
   - servertemplates/finalizers
+  - steamserveraccounts/finalizers
   verbs:
   - update
 - apiGroups:
@@ -130,6 +132,7 @@ rules:
   - gamebuilds/status
   - serverleases/status
   - servertemplates/status
+  - steamserveraccounts/status
   verbs:
   - patch
 - apiGroups:
@@ -141,4 +144,15 @@ rules:
   - get
   - list
   - update
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - steamserveraccounts
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
   - watch

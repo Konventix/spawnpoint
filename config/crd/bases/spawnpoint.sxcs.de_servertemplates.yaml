@@ -179,6 +179,15 @@ spec:
                 - cpu
                 - memory
                 type: object
+              steamToken:
+                description: |-
+                  steamToken decides whether every server claims a GSLT from the token pool before it starts
+                  ("required") or starts without one ("disabled", LAN operation). Empty means the controller's
+                  default (flag --steam-token).
+                enum:
+                - required
+                - disabled
+                type: string
             required:
             - game
             - resources

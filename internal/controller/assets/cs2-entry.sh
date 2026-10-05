@@ -4,7 +4,7 @@
 # spawnpoint-cs2-entry and mounts it over /home/steam/entry.sh of the cs2 container. Keep it in
 # step with the pinned joedwards32/cs2 image (DefaultCS2Image) when that digest changes.
 # sxcs patches: CS2_SKIP_UPDATE (game files come from a snapshot clone), SPAWNPOINT_SHARED_DIR
-# (RCON password and public IP from the shared dir of fleet pods), net_public_adr.
+# (RCON password, GSLT and public IP from the shared dir of fleet pods), net_public_adr.
 
 # Debug
 
@@ -27,6 +27,15 @@ fi
 if [[ -n "${SPAWNPOINT_SHARED_DIR}" ]]; then
     if [[ -s "${SPAWNPOINT_SHARED_DIR}/rcon_password" ]]; then
         CS2_RCONPW="$(< "${SPAWNPOINT_SHARED_DIR}/rcon_password")"
+    fi
+    ## The token-claim init container wrote the GSLT of this server (spec §9). pre.sh and the
+    ## server arguments below pick it up as SRCDS_TOKEN. Never echo it.
+    if [[ -s "${SPAWNPOINT_SHARED_DIR}/srcds_token" ]]; then
+        SRCDS_TOKEN="$(< "${SPAWNPOINT_SHARED_DIR}/srcds_token")"
+        export SRCDS_TOKEN
+    elif [[ "${SPAWNPOINT_STEAM_TOKEN:-}" == "required" ]]; then
+        echo "No Steam game server login token in ${SPAWNPOINT_SHARED_DIR}/srcds_token, refusing to start" >&2
+        exit 1
     fi
     waited=0
     until [[ -s "${SPAWNPOINT_SHARED_DIR}/public_ip" ]]; do

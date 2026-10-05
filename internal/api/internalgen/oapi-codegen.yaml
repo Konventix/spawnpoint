@@ -1,0 +1,8 @@
+# oapi-codegen configuration for the internal API (spec §7, internal endpoints). `make generate-api`
+# runs it; the generated file is never edited by hand.
+package: internalgen
+output: internal/api/internalgen/internal.gen.go
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true

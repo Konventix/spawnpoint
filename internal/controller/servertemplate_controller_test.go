@@ -42,6 +42,9 @@ import (
 
 const testTemplate = "cs2-competitive"
 
+// testPullSecrets are the --image-pull-secrets of the test configs.
+var testPullSecrets = []corev1.LocalObjectReference{{Name: "spawnpoint-registry-pull"}}
+
 var _ = Describe("ServerTemplate Controller", func() {
 	var (
 		ns       string
@@ -106,6 +109,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(*pod.SecurityContext.RunAsGroup).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.FSGroup).To(Equal(int64(1000)))
 		Expect(pod.ServiceAccountName).To(BeEmpty(), "Agones sets its SDK service account")
+		Expect(pod.ImagePullSecrets).To(Equal(testPullSecrets), "rcon-init and sidecar run the private Spawnpoint image")
 
 		Expect(pod.InitContainers).To(HaveLen(1))
 		Expect(pod.InitContainers[0].Image).To(Equal(testSpawnpointImage))
@@ -168,6 +172,77 @@ var _ = Describe("ServerTemplate Controller", func() {
 
 		By("reconciling again without changes")
 		expectTemplateNoChange(r, tpl)
+	})
+
+	It("runs servers with a claimed Steam token when the template requires one", func() {
+		createVerifiedBuild(ns, "1000", nil)
+		tpl := createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) { t.Spec.SteamToken = spawnpointv1alpha1.SteamTokenRequired })
+		reconcileTemplate(r, tpl)
+		pod := getFleet(ns, tpl.Name).Spec.Template.Spec.Template.Spec
+		Expect(pod.ServiceAccountName).To(BeEmpty(), "Agones sets its SDK service account, the token is for that one")
+		Expect(pod.InitContainers).To(HaveLen(2))
+		claim := pod.InitContainers[0]
+		Expect(claim.Name).To(Equal(tokenClaimContainer), "the token comes first")
+		Expect(claim.Image).To(Equal(testSpawnpointImage))
+		Expect(claim.Args).To(ConsistOf("--role="+RoleTokenClaim, "--internal-api-url=http://spawnpoint-api.cs2.svc:8082",
+			"--internal-token-file="+InternalTokenFile, "--steam-token-file="+SteamTokenFile))
+		Expect(claim.Env).To(ConsistOf(corev1.EnvVar{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"}}}))
+		Expect(claim.VolumeMounts).To(ContainElements(
+			corev1.VolumeMount{Name: internalTokenVolume, MountPath: InternalTokenDir, ReadOnly: true},
+			corev1.VolumeMount{Name: noTokenVolume, MountPath: saTokenPath, ReadOnly: true},
+			corev1.VolumeMount{Name: sharedVolume, MountPath: SharedDir}))
+		Expect(claim.Resources.Limits).To(Equal(claim.Resources.Requests))
+		Expect(pod.InitContainers[1].Name).To(Equal(rconInitContainer))
+		var projected *corev1.ProjectedVolumeSource
+		for _, v := range pod.Volumes {
+			if v.Name == internalTokenVolume {
+				projected = v.Projected
+			}
+		}
+		Expect(projected).NotTo(BeNil())
+		Expect(projected.Sources).To(ConsistOf(corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: InternalAudience, ExpirationSeconds: new(int64(600)), Path: "token"}}))
+		for _, c := range pod.Containers {
+			for _, m := range c.VolumeMounts {
+				Expect(m.Name).NotTo(Equal(internalTokenVolume), "only token-claim sees the projected token (%s)", c.Name)
+			}
+		}
+		Expect(pod.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: SteamTokenEnv, Value: "required"}))
+
+		By("the controller default applies to templates without their own value")
+		r.Config.SteamToken = spawnpointv1alpha1.SteamTokenRequired
+		other := createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) { t.Name = "other" })
+		reconcileTemplate(r, other)
+		Expect(getFleet(ns, "other").Spec.Template.Spec.Template.Spec.InitContainers).To(HaveLen(2))
+
+		By("the fake server gets the token file")
+		r.Config.FakeServer = true
+		fakeTpl := createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) { t.Name = "fake" })
+		reconcileTemplate(r, fakeTpl)
+		fakePod := getFleet(ns, "fake").Spec.Template.Spec.Template.Spec
+		Expect(fakePod.Containers[0].Args).To(ContainElement("--steam-token-file=" + SteamTokenFile))
+
+		By("disabled removes the init container again")
+		tpl = getTemplate(tpl)
+		tpl.Spec.SteamToken = spawnpointv1alpha1.SteamTokenDisabled
+		Expect(k8sClient.Update(ctx, tpl)).To(Succeed())
+		reconcileTemplate(r, tpl)
+		pod = getFleet(ns, tpl.Name).Spec.Template.Spec.Template.Spec
+		Expect(pod.InitContainers).To(HaveLen(1))
+		Expect(pod.Containers[0].Env).NotTo(ContainElement(HaveField("Name", SteamTokenEnv)))
+	})
+
+	It("rolls the Fleet when the image pull secrets change", func() {
+		createVerifiedBuild(ns, "1000", nil)
+		tpl := createTemplate(ns, nil)
+		reconcileTemplate(r, tpl)
+		before := getFleet(ns, tpl.Name).Annotations[AnnotationSpecHash]
+		r.Config.ImagePullSecrets = []corev1.LocalObjectReference{testPullSecrets[0], {Name: "second"}}
+		reconcileTemplate(r, tpl)
+		fleet := getFleet(ns, tpl.Name)
+		Expect(fleet.Annotations[AnnotationSpecHash]).NotTo(Equal(before))
+		Expect(fleet.Spec.Template.Spec.Template.Spec.ImagePullSecrets).To(HaveLen(2))
 	})
 
 	It("follows a new Verified build and keeps the replicas of the autoscaler", func() {
@@ -393,6 +468,10 @@ func newTestTemplateReconciler(recorder *events.FakeRecorder) *ServerTemplateRec
 			MaxReplicas:      40,
 			AddressPool:      "gameserver",
 			ServiceIPTimeout: time.Minute,
+			// The pod layout before M8; "runs servers with a claimed Steam token" covers required.
+			SteamToken:       spawnpointv1alpha1.SteamTokenDisabled,
+			InternalAPIURL:   "http://spawnpoint-api.cs2.svc:8082",
+			ImagePullSecrets: testPullSecrets,
 		},
 	}
 }

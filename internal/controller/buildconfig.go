@@ -91,6 +91,9 @@ type BuildConfig struct {
 	// VerifyFakeServer replaces the cs2 container by the Spawnpoint image in the fake-cs2 role, a
 	// tiny RCON server that answers "version". Only for tests and kind.
 	VerifyFakeServer bool
+	// ImagePullSecrets are set on the pods the controller creates that run the Spawnpoint image
+	// (the private registry): the verification pod and the game server pods (spec §9).
+	ImagePullSecrets []corev1.LocalObjectReference
 }
 
 func (c BuildConfig) pollInterval() time.Duration {
@@ -151,6 +154,23 @@ func checkImage(what, image string) []string {
 		return []string{what + " image must be pinned by tag or digest, not :latest"}
 	}
 	return nil
+}
+
+// ParseImagePullSecrets parses "name,name2" into image pull secret references. An empty string
+// yields nil.
+func ParseImagePullSecrets(s string) ([]corev1.LocalObjectReference, error) {
+	var out []corev1.LocalObjectReference
+	for item := range strings.SplitSeq(s, ",") {
+		name := strings.TrimSpace(item)
+		if name == "" {
+			continue
+		}
+		if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+			return nil, fmt.Errorf("image pull secret %q: %s", name, strings.Join(errs, "; "))
+		}
+		out = append(out, corev1.LocalObjectReference{Name: name})
+	}
+	return out, nil
 }
 
 // ParseNodeSelector parses "key=value,key2=value2". An empty string yields nil.

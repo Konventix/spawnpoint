@@ -18,6 +18,8 @@ package verifier
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -46,7 +48,14 @@ type FakeServerOptions struct {
 	InstallDir string
 	// AppID is the Steam app ID of the app manifest.
 	AppID int
+	// SteamTokenFile, if set, is the GSLT written by token-claim (spec §9). The fake refuses to
+	// start without it, like entry.sh with SPAWNPOINT_STEAM_TOKEN=required, and reports its SHA-256
+	// in the answer to "version", so a smoke test can compare it without the token in any log.
+	SteamTokenFile string
 }
+
+// SteamTokenHashPrefix starts the line of the fake's "version" answer with the token's SHA-256.
+const SteamTokenHashPrefix = "SteamTokenSHA256: "
 
 var buildIDRE = regexp.MustCompile(`"buildid"\s+"([0-9]+)"`)
 
@@ -89,6 +98,15 @@ func RunFakeServer(ctx context.Context, o FakeServerOptions) error {
 	}
 	buildID := string(m[1])
 	out := FakeVersionOutput(buildID)
+	if o.SteamTokenFile != "" {
+		tok, err := os.ReadFile(o.SteamTokenFile)
+		if err != nil || strings.TrimSpace(string(tok)) == "" {
+			return errors.New("no Steam game server login token in " + o.SteamTokenFile)
+		}
+		sum := sha256.Sum256([]byte(strings.TrimSpace(string(tok))))
+		out += SteamTokenHashPrefix + hex.EncodeToString(sum[:]) + "\n"
+		log.Info("Steam game server login token present", "file", o.SteamTokenFile)
+	}
 	statusOut := FakeStatusOutput(buildID)
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", o.Listen)

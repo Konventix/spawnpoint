@@ -186,6 +186,7 @@ func newVerifyPod(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig, snapshotNam
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyNever,
+			ImagePullSecrets:              cfg.ImagePullSecrets,
 			AutomountServiceAccountToken:  new(false),
 			EnableServiceLinks:            new(false),
 			TerminationGracePeriodSeconds: new(int64(10)),

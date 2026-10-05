@@ -43,6 +43,10 @@ type apiOptions struct {
 	Namespace   string
 	IssuerURL   string
 	Audience    string
+	// InternalBindAddress serves the internal endpoints (token claim); empty disables them.
+	InternalBindAddress      string
+	InternalAudience         string
+	GameServerServiceAccount string
 }
 
 // runAPI runs the REST API (spec §7): stateless, no leader election, a cache of the Spawnpoint
@@ -107,6 +111,29 @@ func runAPI(o apiOptions) int {
 		log.Error(err, "Failed to add the HTTP server")
 		return 1
 	}
+	if o.InternalBindAddress != "" {
+		internal := &api.InternalServer{
+			Client:         mgr.GetClient(),
+			APIReader:      mgr.GetAPIReader(),
+			Namespace:      o.Namespace,
+			ServiceAccount: o.GameServerServiceAccount,
+			Audience:       o.InternalAudience,
+			Reviewer:       api.KubeTokenReviewer{Client: mgr.GetClient()},
+			Log:            log.WithName("internal"),
+			Audit:          ctrl.Log.WithName("audit"),
+		}
+		internalHandler, err := internal.Handler()
+		if err != nil {
+			log.Error(err, "Failed to build the internal HTTP handler")
+			return 1
+		}
+		if err := mgr.Add(httpRunnable{addr: o.InternalBindAddress, handler: internalHandler, writeTimeout: time.Minute}); err != nil {
+			log.Error(err, "Failed to add the internal HTTP server")
+			return 1
+		}
+		log.Info("Serving internal endpoints", "address", o.InternalBindAddress, "audience", o.InternalAudience,
+			"serviceAccount", o.GameServerServiceAccount)
+	}
 	log.Info("Starting API", "address", o.BindAddress, "namespace", o.Namespace, "issuer", o.IssuerURL)
 	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "API stopped")
@@ -135,6 +162,8 @@ func (syncWaiter) NeedLeaderElection() bool { return false }
 type httpRunnable struct {
 	addr    string
 	handler http.Handler
+	// writeTimeout is 0 for the REST listener (SSE streams stay open).
+	writeTimeout time.Duration
 }
 
 func (h httpRunnable) Start(ctx context.Context) error {
@@ -143,9 +172,10 @@ func (h httpRunnable) Start(ctx context.Context) error {
 		Handler:           h.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		// No WriteTimeout: the SSE stream stays open.
-		IdleTimeout: 2 * time.Minute,
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		// No WriteTimeout on the REST listener: the SSE stream stays open.
+		WriteTimeout: h.writeTimeout,
+		IdleTimeout:  2 * time.Minute,
+		BaseContext:  func(net.Listener) context.Context { return ctx },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()

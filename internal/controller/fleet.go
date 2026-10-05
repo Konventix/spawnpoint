@@ -56,10 +56,11 @@ const (
 	// ComponentFleet is the LabelComponent value of the Fleet and FleetAutoscaler of a template.
 	ComponentFleet = "fleet"
 
-	// RoleRCONInit and RoleSidecar are the --role values of the Spawnpoint image in the game server
-	// pod (spec §9).
-	RoleRCONInit = "rcon-init"
-	RoleSidecar  = "sidecar"
+	// RoleRCONInit, RoleSidecar and RoleTokenClaim are the --role values of the Spawnpoint image in
+	// the game server pod (spec §9).
+	RoleRCONInit   = "rcon-init"
+	RoleSidecar    = "sidecar"
+	RoleTokenClaim = "token-claim"
 
 	// SharedDir is the emptyDir shared by rcon-init, sidecar and cs2.
 	SharedDir = "/shared"
@@ -67,6 +68,18 @@ const (
 	RCONPasswordFile = SharedDir + "/rcon_password"
 	// PublicIPFile is where the sidecar writes the public IP of the GameServer's Service.
 	PublicIPFile = SharedDir + "/public_ip"
+	// SteamTokenFile is where token-claim writes the GSLT; entry.sh exports it as SRCDS_TOKEN.
+	SteamTokenFile = SharedDir + "/srcds_token"
+	// InternalTokenDir holds the projected ServiceAccount token of token-claim (audience
+	// InternalAudience), InternalTokenFile the token itself.
+	InternalTokenDir  = "/var/run/secrets/spawnpoint"
+	InternalTokenFile = InternalTokenDir + "/token"
+	// InternalAudience is the audience of the projected token the internal API checks (spec §7).
+	InternalAudience = "spawnpoint-internal"
+	// GameServerNameEnv carries the pod's (and GameServer's) name into token-claim (Downward API).
+	GameServerNameEnv = "SPAWNPOINT_GAMESERVER"
+	// SteamTokenEnv tells entry.sh that the server must not start without a token.
+	SteamTokenEnv = "SPAWNPOINT_STEAM_TOKEN"
 
 	// GamePort is the game, RCON and Service port of every server, TVPort the CSTV port (spec §6.2).
 	GamePort = rconPort
@@ -75,12 +88,17 @@ const (
 	workloadLabelKey   = "sxcs.de/workload"
 	workloadLabelValue = "gameserver"
 
-	cs2DataVolume     = "cs2-data"
-	sharedVolume      = "shared"
-	noTokenVolume     = "no-sa-token"
-	rconInitContainer = "rcon-init"
-	sidecarContainer  = "sidecar"
-	saTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount"
+	cs2DataVolume       = "cs2-data"
+	sharedVolume        = "shared"
+	noTokenVolume       = "no-sa-token"
+	rconInitContainer   = "rcon-init"
+	tokenClaimContainer = "token-claim"
+	sidecarContainer    = "sidecar"
+	internalTokenVolume = "spawnpoint-token"
+	saTokenPath         = "/var/run/secrets/kubernetes.io/serviceaccount"
+	// internalTokenExpiry is the expirationSeconds of the projected token (the minimum Kubernetes
+	// allows); the kubelet rotates it and token-claim reads it freshly for every attempt.
+	internalTokenExpiry = int64(600)
 )
 
 // Health checking of the GameServers, as in the prototype fleet: the sidecar pings every 5s.
@@ -181,8 +199,20 @@ func bufferSize(tpl *spawnpointv1alpha1.ServerTemplate) int32 {
 	return *tpl.Spec.BufferSize
 }
 
-// newGameServerPodTemplate returns the pod of a game server (spec §9): rcon-init, cs2 on a clone
-// of the active build's snapshot, and the sidecar.
+// EffectiveSteamToken is the steamToken policy of a template: its own value, else the default
+// (flag --steam-token), else required.
+func EffectiveSteamToken(tpl *spawnpointv1alpha1.ServerTemplate, def spawnpointv1alpha1.SteamTokenPolicy) spawnpointv1alpha1.SteamTokenPolicy {
+	switch {
+	case tpl.Spec.SteamToken != "":
+		return tpl.Spec.SteamToken
+	case def != "":
+		return def
+	}
+	return spawnpointv1alpha1.SteamTokenRequired
+}
+
+// newGameServerPodTemplate returns the pod of a game server (spec §9): token-claim (if the template
+// requires a GSLT), rcon-init, cs2 on a clone of the active build's snapshot, and the sidecar.
 func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBuildInfo, cfg FleetConfig,
 	labels map[string]string) corev1.PodTemplateSpec {
 	uid := int64(1000)
@@ -198,10 +228,11 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 		Capabilities:             dropAllCapabilities(),
 	}
 
+	tokenRequired := EffectiveSteamToken(tpl, cfg.SteamToken) == spawnpointv1alpha1.SteamTokenRequired
 	server := corev1.Container{
 		Name:      cs2Container,
 		Image:     cfg.CS2Image,
-		Env:       cs2Env(tpl),
+		Env:       cs2Env(tpl, tokenRequired),
 		Resources: guaranteed(tpl.Spec.Resources.CPU, tpl.Spec.Resources.Memory),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: cs2DataVolume, MountPath: installDir},
@@ -224,6 +255,9 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 			"--app-id=" + strconv.Itoa(int(b.appID)),
 			"--rcon-password-file=" + RCONPasswordFile,
 		}
+		if tokenRequired {
+			server.Args = append(server.Args, "--steam-token-file="+SteamTokenFile)
+		}
 		server.Env = nil
 		// No token mount here: Agones hides the token in the game server container itself.
 		server.VolumeMounts = []corev1.VolumeMount{
@@ -233,9 +267,11 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 		server.SecurityContext = spawnpointSecurity
 	}
 
-	return corev1.PodTemplateSpec{
+	pod := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(labels)},
 		Spec: corev1.PodSpec{
+			// Part of the Fleet spec and so of its hash: a change rolls the Ready servers.
+			ImagePullSecrets:   cfg.ImagePullSecrets,
 			EnableServiceLinks: new(false),
 			NodeSelector:       nodeSelector,
 			Tolerations: []corev1.Toleration{{
@@ -313,12 +349,53 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 			},
 		},
 	}
+	if tokenRequired {
+		addTokenClaim(&pod.Spec, cfg, sharedMount, noTokenMount, spawnpointSecurity)
+	}
+	return pod
+}
+
+// addTokenClaim adds the token-claim init container (first, before rcon-init) and its projected
+// ServiceAccount token with audience InternalAudience (spec §9). Only token-claim mounts that
+// token; the pod keeps the ServiceAccount Agones sets.
+func addTokenClaim(pod *corev1.PodSpec, cfg FleetConfig, sharedMount, noTokenMount corev1.VolumeMount,
+	security *corev1.SecurityContext) {
+	claim := corev1.Container{
+		Name:  tokenClaimContainer,
+		Image: cfg.SpawnpointImage,
+		Args: []string{
+			"--role=" + RoleTokenClaim,
+			"--internal-api-url=" + cfg.InternalAPIURL,
+			"--internal-token-file=" + InternalTokenFile,
+			"--steam-token-file=" + SteamTokenFile,
+		},
+		Env: []corev1.EnvVar{{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"},
+		}}},
+		Resources: guaranteed(sidecarCPU, sidecarMemory),
+		VolumeMounts: []corev1.VolumeMount{sharedMount, noTokenMount,
+			{Name: internalTokenVolume, MountPath: InternalTokenDir, ReadOnly: true}},
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		SecurityContext:          security,
+	}
+	pod.InitContainers = append([]corev1.Container{claim}, pod.InitContainers...)
+	pod.Volumes = append(pod.Volumes, corev1.Volume{
+		Name: internalTokenVolume,
+		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: new(int32(0o440)),
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+				Audience:          InternalAudience,
+				ExpirationSeconds: new(internalTokenExpiry),
+				Path:              "token",
+			}}},
+		}},
+	})
 }
 
 // cs2Env is the environment of the cs2 container: the template's env sorted by key, then the
 // variables the controller manages (spec §9). CS2_PORT and TV_PORT are fixed because the Service
 // exposes exactly these ports.
-func cs2Env(tpl *spawnpointv1alpha1.ServerTemplate) []corev1.EnvVar {
+func cs2Env(tpl *spawnpointv1alpha1.ServerTemplate, tokenRequired bool) []corev1.EnvVar {
 	managed := []corev1.EnvVar{{Name: "CS2_SKIP_UPDATE", Value: "1"}}
 	if _, ok := tpl.Spec.Env["CS2_SERVER_HIBERNATE"]; !ok {
 		managed = append(managed, corev1.EnvVar{Name: "CS2_SERVER_HIBERNATE", Value: "0"})
@@ -331,6 +408,9 @@ func cs2Env(tpl *spawnpointv1alpha1.ServerTemplate) []corev1.EnvVar {
 		corev1.EnvVar{Name: "TV_PORT", Value: strconv.Itoa(TVPort)},
 		corev1.EnvVar{Name: "SPAWNPOINT_SHARED_DIR", Value: SharedDir},
 	)
+	if tokenRequired {
+		managed = append(managed, corev1.EnvVar{Name: SteamTokenEnv, Value: string(spawnpointv1alpha1.SteamTokenRequired)})
+	}
 	var env []corev1.EnvVar
 	for _, k := range slices.Sorted(maps.Keys(tpl.Spec.Env)) {
 		if slices.ContainsFunc(managed, func(e corev1.EnvVar) bool { return e.Name == k }) {

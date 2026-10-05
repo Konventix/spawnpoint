@@ -93,8 +93,9 @@ generate: controller-gen generate-api ## Generate code containing DeepCopy, Deep
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
 
 .PHONY: generate-api
-generate-api: oapi-codegen ## Generate the REST API server code (internal/api/gen) from api/openapi/spawnpoint.yaml.
+generate-api: oapi-codegen ## Generate the API server code (internal/api/gen, internal/api/internalgen) from api/openapi/*.yaml.
 	"$(OAPI_CODEGEN)" -config internal/api/gen/oapi-codegen.yaml api/openapi/spawnpoint.yaml
+	"$(OAPI_CODEGEN)" -config internal/api/internalgen/oapi-codegen.yaml api/openapi/internal.yaml
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -144,6 +145,10 @@ kind-lease-smoke: manifests kind ## Run the controller locally against kind: Ser
 .PHONY: kind-api-smoke
 kind-api-smoke: manifests kind ## Run controller and api locally against kind with a fake OIDC issuer and webhook receiver: REST lease -> lease.ready webhook -> credentials -> renew -> release -> lease.released, SSE.
 	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-api-smoke.sh
+
+.PHONY: kind-token-smoke
+kind-token-smoke: manifests kind ## Controller locally with a fake Steam API, api role in kind: token pool -> token-claim -> GameServer Ready with its own GSLT -> release.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-token-smoke.sh
 
 .PHONY: kind-down
 kind-down: kind ## Delete the local kind cluster.

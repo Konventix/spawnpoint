@@ -367,6 +367,22 @@ func TestWorkloads(t *testing.T) {
 			for _, d := range []appsv1.Deployment{controller, api} {
 				checkPod(t, d.Name, d.Spec.Template.Spec)
 			}
+			// The pods the controller creates run the same private image: the chart's pull secrets
+			// reach them through --image-pull-secrets.
+			if !strings.Contains(args, "--image-pull-secrets=spawnpoint-registry-pull") {
+				t.Errorf("controller args lack --image-pull-secrets: %s", args)
+			}
+			// Token claim (M8): the api serves the internal port that the controller points
+			// token-claim at, and the Service and NetworkPolicy expose it.
+			apiArgs := strings.Join(api.Spec.Template.Spec.Containers[0].Args, " ")
+			if !strings.Contains(apiArgs, "--internal-bind-address=:8082") ||
+				!strings.Contains(apiArgs, "--gameserver-service-account=agones-sdk") {
+				t.Errorf("api args lack the internal listener: %s", apiArgs)
+			}
+			if !strings.Contains(args, "--internal-api-url=http://spawnpoint-api.cs2.svc.cluster.local:8082") ||
+				!strings.Contains(args, "--steam-token=") {
+				t.Errorf("controller args lack the token claim settings: %s", args)
+			}
 
 			var svc corev1.Service
 			into(t, mustFind(t, objs, "Service", "spawnpoint-api"), &svc)
@@ -384,6 +400,29 @@ func TestWorkloads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// api.internal.enabled=false switches the listener off explicitly (the binary listens by default)
+// and drops the Service port; without imagePullSecrets the controller gets no flag.
+func TestInternalDisabledAndNoPullSecrets(t *testing.T) {
+	objs := render(t, "cs2", chartDir+"/ci/prod-values.yaml",
+		writeValues(t, "imagePullSecrets: []\napi: {internal: {enabled: false}}\ncontroller: {steamToken: disabled}"))
+	var controller, api appsv1.Deployment
+	into(t, mustFind(t, objs, "Deployment", "spawnpoint-controller"), &controller)
+	into(t, mustFind(t, objs, "Deployment", "spawnpoint-api"), &api)
+	apiArgs := api.Spec.Template.Spec.Containers[0].Args
+	if !slices.Contains(apiArgs, "--internal-bind-address=") {
+		t.Errorf("api args do not disable the internal listener: %v", apiArgs)
+	}
+	args := strings.Join(controller.Spec.Template.Spec.Containers[0].Args, " ")
+	if strings.Contains(args, "--image-pull-secrets") || !strings.Contains(args, "--steam-token=disabled") {
+		t.Errorf("controller args %s", args)
+	}
+	var svc corev1.Service
+	into(t, mustFind(t, objs, "Service", "spawnpoint-api"), &svc)
+	if len(svc.Spec.Ports) != 1 {
+		t.Errorf("Service ports %v", svc.Spec.Ports)
 	}
 }
 

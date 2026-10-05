@@ -339,6 +339,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 			VerifyTimeout:       15 * time.Minute,
 			VerifyCPU:           resource.MustParse("2"),
 			VerifyMemory:        resource.MustParse("4Gi"),
+			ImagePullSecrets:    testPullSecrets,
 		},
 	}
 }

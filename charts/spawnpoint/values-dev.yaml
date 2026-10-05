@@ -18,6 +18,9 @@ controller:
     name: cs2-golden
   # Smaller fleets than the LAN.
   fleetMaxReplicas: 4
+  # cs2-dev has no spawnpoint-steam Secret yet: servers start without GSLT. Switch to required once
+  # the key is there (it shares the Steam account with cs2; memos keep the pools apart, spec §5.4).
+  steamToken: disabled
   leaseRetention: 24h
   webhook:
     # Konventix dev (namespace konventix). Empty disables webhooks until the receiver exists.

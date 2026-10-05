@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
@@ -77,13 +78,17 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, spawnpointv1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, spawnpointv1alpha1.AddToScheme, agonesv1.AddToScheme} {
 		if err := add(testScheme); err != nil {
 			panic(err)
 		}
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			// GameServers for the token claim; Agones CRDs from agones.dev/agones v1.61.0.
+			filepath.Join("..", "..", "config", "crd", "external", "agones"),
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 	if dir := envtestBinaryDir(); dir != "" && os.Getenv("KUBEBUILDER_ASSETS") == "" {

@@ -43,7 +43,34 @@ const (
 	SteamAccountConditionTokenReady = "TokenReady"
 	// SteamAccountConditionSynced is True while the account matches the one reported by the Steam Web API.
 	SteamAccountConditionSynced = "Synced"
+	// SteamAccountConditionSurplus is True while the account is above the pool's target size. Its
+	// lastTransitionTime starts the wait before the account is deleted (spec §6.5).
+	SteamAccountConditionSurplus = "Surplus"
 )
+
+const (
+	// LabelSteamAppID is the Steam app ID label of a SteamServerAccount.
+	LabelSteamAppID = "spawnpoint.sxcs.de/app-id"
+	// LabelSteamAccount names the SteamServerAccount a token Secret belongs to.
+	LabelSteamAccount = "spawnpoint.sxcs.de/steam-account"
+	// SteamAccountFinalizer deletes the Steam account before its SteamServerAccount goes away.
+	SteamAccountFinalizer = "spawnpoint.sxcs.de/steam-account"
+	// SteamTokenSecretKey is the key of the token in the token Secret.
+	SteamTokenSecretKey = "token"
+	// SteamMemoPrefix starts the memo of every Steam account Spawnpoint manages; the namespace and
+	// the SteamServerAccount name follow (spec §5.4).
+	SteamMemoPrefix = "spawnpoint/"
+)
+
+// SteamAccountMemo is the memo of the Steam account of SteamServerAccount name in namespace.
+func SteamAccountMemo(namespace, name string) string {
+	return SteamMemoPrefix + namespace + "/" + name
+}
+
+// SteamTokenSecretName is the name of the token Secret of a SteamServerAccount.
+func SteamTokenSecretName(account string) string {
+	return account + "-token"
+}
 
 // SteamServerAccountSpec defines the desired state of SteamServerAccount.
 type SteamServerAccountSpec struct {
@@ -109,6 +136,7 @@ type SteamServerAccountStatus struct {
 // +kubebuilder:printcolumn:name="App",type=integer,JSONPath=`.spec.appId`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Assigned To",type=string,JSONPath=`.status.assignedTo`
+// +kubebuilder:printcolumn:name="Steam ID",type=string,JSONPath=`.status.steamId`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // SteamServerAccount is one Steam game server account (GSLT) in the token pool.
