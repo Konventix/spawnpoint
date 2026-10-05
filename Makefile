@@ -92,6 +92,10 @@ kind-build-smoke: manifests kind ## Run the controller locally against kind and 
 kind-template-smoke: manifests kind ## Run the controller locally against kind: Verified build -> Fleet -> GameServer Ready with MetalLB IP -> next build rolls the Fleet.
 	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-template-smoke.sh
 
+.PHONY: kind-lease-smoke
+kind-lease-smoke: manifests kind ## Run the controller locally against kind: ServerLease via GameServerAllocation -> Ready with endpoint and RCON credentials, renew, release, expiry.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-lease-smoke.sh
+
 .PHONY: kind-down
 kind-down: kind ## Delete the local kind cluster.
 	$(KIND) delete cluster --name $(KIND_CLUSTER)

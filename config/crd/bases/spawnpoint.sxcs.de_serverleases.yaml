@@ -244,6 +244,12 @@ spec:
                   spec.ttlSeconds, recomputed on renew).
                 format: date-time
                 type: string
+              finishedAt:
+                description: |-
+                  finishedAt is when the lease reached a final phase (Released, Expired or Failed). The
+                  controller deletes Expired and Failed leases once its --lease-retention has passed since then.
+                format: date-time
+                type: string
               gameServerName:
                 description: gameServerName is the Agones GameServer allocated to
                   this lease.

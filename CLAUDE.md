@@ -24,6 +24,9 @@ make kind-build-smoke  # GameBuild controller (local binary, fake steamcmd, loca
                        # verifier and fake CS2 loaded into kind) -> Pending ... Verified
 make kind-template-smoke  # ServerTemplate controller: Verified build -> Fleet -> GameServer Ready via
                           # sidecar (fake CS2) with MetalLB IP -> second build rolls the Fleet
+make kind-lease-smoke  # ServerLease controller: lease via GameServerAllocation -> Ready with
+                       # MetalLB endpoint and credentials Secret (RCON login) -> renew, release, expiry,
+                       # retention of finished leases
 make kind-down
 make test-e2e      # e2e against the kind cluster
 ```

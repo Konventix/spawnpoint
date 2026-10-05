@@ -32,6 +32,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
+	allocationv1 "agones.dev/agones/pkg/apis/allocation/v1"
 	autoscalingv1 "agones.dev/agones/pkg/apis/autoscaling/v1"
 	agonessdk "agones.dev/agones/sdks/go"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
@@ -68,6 +69,7 @@ func init() {
 	utilruntime.Must(snapshotv1.AddToScheme(scheme))
 	utilruntime.Must(agonesv1.AddToScheme(scheme))
 	utilruntime.Must(autoscalingv1.AddToScheme(scheme))
+	utilruntime.Must(allocationv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -155,6 +157,10 @@ func main() {
 		"MetalLB address pool of the per-GameServer LoadBalancer Services.")
 	flag.DurationVar(&fleetCfg.ServiceIPTimeout, "service-ip-timeout", controller.DefaultServiceIPTimeout,
 		"How long a GameServer Service may wait for an IP before the template reports PoolExhausted.")
+	var leaseRetention time.Duration
+	flag.DurationVar(&leaseRetention, "lease-retention", controller.DefaultLeaseRetention,
+		"How long Expired and Failed ServerLeases are kept after they ended before the controller deletes them. "+
+			"0 keeps them until someone deletes them.")
 	flag.BoolVar(&fleetCfg.FakeServer, "fleet-fake-server", false,
 		"Run the Spawnpoint image as a fake game server (role "+controller.RoleFakeCS2+") in the fleets "+
 			"instead of CS2. Tests and kind only.")
@@ -362,6 +368,21 @@ func main() {
 		Config:    fleetCfg,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "servertemplate")
+		os.Exit(1)
+	}
+	if err := (&controller.ServerLeaseReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorder("serverlease-controller"),
+		Allocator: &controller.GameServerAllocator{Client: mgr.GetClient()},
+		Retention: leaseRetention,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "serverlease")
+		os.Exit(1)
+	}
+	if err := controller.RegisterLeaseMetrics(mgr.GetClient(), namespace); err != nil {
+		setupLog.Error(err, "Failed to register lease metrics")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
