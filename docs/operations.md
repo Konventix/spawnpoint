@@ -7,22 +7,28 @@ it: the chart renders the scrape targets, the alert rules and the Grafana dashbo
 and grafana-operator pick them up (`kubernetes/fleet-workloads`, `infrastructure/victoria-metrics`,
 `infrastructure/victoria-logs`, `infrastructure/grafana`).
 
+Two namespaces per release (docs/deployment.md): Spawnpoint's own pods (controller, api, ui, version
+watcher) and with them its metrics, alerts and monitoring objects are in the **release namespace**
+(`spawnpoint`, `spawnpoint-dev`); the game server, build and verification pods and the CRs are in the
+**game namespace** (`cs2`, `cs2-dev`). Below, `kubectl -n spawnpoint` is for Spawnpoint's pods and
+`kubectl -n cs2` for the CRs and game servers.
+
 ## 1. Switching it on
 
 `monitoring` is off by default because its objects need the VictoriaMetrics operator and
 grafana-operator CRDs (kind has neither). In the HelmOp values:
 
 ```yaml
-# apps/spawnpoint/helmop.yaml (cs2, production)
+# production HelmOp (release namespace spawnpoint, gameNamespace cs2)
 values:
   monitoring:
     enabled: true          # VMServiceScrapes, VMRule, GrafanaDashboards
 
-# apps/cs2-dev/... HelmOp (cs2-dev)
+# apps/spawnpoint-dev/helmop.yaml (release namespace spawnpoint-dev, gameNamespace cs2-dev)
 values:
   monitoring:
     enabled: true
-    dashboards: {enabled: false}  # the cs2 release owns the dashboards, see below
+    dashboards: {enabled: false}  # once production exists it owns the dashboards, see below
 ```
 
 | Key | Default | Note |
@@ -37,13 +43,13 @@ values:
 | `monitoring.dashboards.folder` | `Spawnpoint` | Grafana folder, by title (the operator creates it). |
 | `monitoring.dashboards.instanceSelector` | `{dashboards: grafana}` | Labels of the Grafana CR. |
 
-What the chart renders:
+What the chart renders (all in the release namespace):
 
 | Object | What |
 | --- | --- |
 | VMServiceScrape `spawnpoint-controller` | Service `spawnpoint-controller-metrics`, port `metrics` (`:8080`, plain HTTP), `/metrics`, label `job="spawnpoint-controller"`. |
 | VMServiceScrape `spawnpoint-api` | Service `spawnpoint-api`, port `http`, `/metrics` (no token needed; the internal port is not scraped), `job="spawnpoint-api"`. |
-| VMRule `spawnpoint` | The alerts of section 4. Every rule carries `team: spawnpoint`, `severity` (`warning`/`critical`) and `namespace`. |
+| VMRule `spawnpoint` | The alerts of section 4. Every rule carries `team: spawnpoint`, `severity` (`warning`/`critical`) and `namespace` (the release namespace; the metrics carry it as the scrape target's namespace). |
 | GrafanaDashboard `spawnpoint-overview`, `spawnpoint-logs`, `spawnpoint-gameservers` | Folder `Spawnpoint`, `allowCrossNamespaceImport: true`, `instanceSelector` `dashboards: grafana`, `resyncPeriod: 10m`. |
 
 Each controller and api replica is its own scrape target with its own registry. Standby controller
@@ -60,8 +66,9 @@ dashboards therefore aggregate gauges with `max`, counters (only the leader coun
   datasource uids `VictoriaMetrics` (type `prometheus`) and `VictoriaLogs`
   (`victoriametrics-logs-datasource`, plugin installed by `infrastructure/grafana/grafana.yaml`) as
   defaults of its datasource variables. The dashboard uids are fixed and every dashboard has a
-  namespace variable, so only one release per Grafana installs them (`cs2`); `cs2-dev` sets
-  `monitoring.dashboards.enabled: false` and is selected in the same dashboards.
+  namespace variable, so only one release per Grafana installs them (production, `spawnpoint`); the
+  dev release sets `monitoring.dashboards.enabled: false` and is selected in the same dashboards
+  (until production exists, the dev release ships them).
 - **Alertmanager:** the stack routes by alert name to its default receiver (`email`), with
   `severity="info"` blackholed. There is no route for `team="spawnpoint"` yet, so Spawnpoint alerts
   go to the default receiver, like Konventix's `team="konventix"`. A route of its own (for example
@@ -83,8 +90,8 @@ dashboards therefore aggregate gauges with `max`, counters (only the leader coun
           send_resolved: true
   ```
 
-  `cs2-dev` alerts carry `namespace="cs2-dev"`; add `- namespace="cs2"` to the matchers to page only
-  for production and let the dev ones fall through to the default receiver (or a blackhole).
+  Dev alerts carry `namespace="spawnpoint-dev"`; add `- namespace="spawnpoint"` to the matchers to
+  page only for production and let the dev ones fall through to the default receiver (or a blackhole).
 - **Agones:** its controller metrics are not scraped in this cluster. The game server dashboard
   derives Ready/Allocated from Spawnpoint's metrics. To get Agones' own series, a VMServiceScrape for
   `agones-controller` (port `http`, `/metrics`) in `infrastructure/observability/` would do; nothing
@@ -129,8 +136,11 @@ API (`job="spawnpoint-api"`):
 ## 3. Dashboards
 
 All three have a `Metrics` datasource variable (default `VictoriaMetrics`), the Logs dashboard a
-`Logs` one (default `VictoriaLogs`), and a `Namespace` variable (namespaces with a scraped
-controller, default the release namespace).
+`Logs` one (default `VictoriaLogs`), and a `Spawnpoint namespace` variable `namespace` (namespaces
+with a scraped controller, default the release namespace) for Spawnpoint's own metrics and pods. The
+Logs and Game servers dashboards add a `Game namespace` variable `game_namespace` (namespaces with
+`cs2` containers, default the release's `gameNamespace`) for the game server, build and verification
+pods; pick the pair that belongs together (`spawnpoint`/`cs2`, `spawnpoint-dev`/`cs2-dev`).
 
 - **Spawnpoint Overview** (`spawnpoint-overview`): right-now tiles (controller/api up, Ready and
   Allocated servers, Ready leases, free Steam accounts, templates behind the newest build, firing
@@ -139,12 +149,14 @@ controller, default the release namespace).
   phase durations; Steam accounts by phase and API errors; webhook failures; REST API rate by
   operation and code, p95 latency, 5xx ratio; reconciles, reconcile errors and time, workqueue depth,
   memory.
-- **Spawnpoint Logs** (`spawnpoint-logs`): LogsQL over the JSON lines of the Spawnpoint containers in
-  the namespace: errors by container, lines by level, `Reconciler error` by controller, webhook
+- **Spawnpoint Logs** (`spawnpoint-logs`): LogsQL over the JSON lines of the Spawnpoint containers
+  (`controller`, `api`, `watcher` in `$namespace`; `sidecar`, `token-claim`, `rcon-init`, `verifier`
+  in `$game_namespace`): errors by container, lines by level, `Reconciler error` by controller, webhook
   retries and give-ups, recent errors; audit lines (credential reads by outcome, token claims by
   result, the lines themselves); lease and build actions of the REST API; plain output of the build
-  Job (steamcmd).
-- **Spawnpoint Game servers** (`spawnpoint-gameservers`, extra variable `Template`): game servers by
+  Job (steamcmd, `$game_namespace`).
+- **Spawnpoint Game servers** (`spawnpoint-gameservers`, extra variable `Template`; Spawnpoint's
+  metrics from `$namespace`, kube-state-metrics and cAdvisor series from `$game_namespace`): game servers by
   state (Ready, Allocated from Spawnpoint; the other `cs2` pods count as starting), pod count, Ready
   leases, pods not running, restarts; CPU usage against the limit and CFS throttling of the `cs2`
   containers (Guaranteed QoS, whole CPUs, spec §10), memory working set against the limit, network
@@ -152,8 +164,10 @@ controller, default the release namespace).
   (`<template>-…`, the Fleet's GameServers); verification pods (`*-verify`) are excluded.
 
 The JSON lives in `charts/spawnpoint/files/dashboards/` and is the source: change it there (export
-from Grafana, keep the `${ds}`/`${logs}` datasource references and `__NAMESPACE__` as the namespace
-default). A dashboard edited in the Grafana UI is reverted on the next resync. `make chart-test`
+from Grafana, keep the `${ds}`/`${logs}` datasource references, `__NAMESPACE__` as the `namespace`
+default and `__GAME_NAMESPACE__` as the `game_namespace` default). `make chart-test` checks that every
+Spawnpoint metric filters on `$namespace` and every pod metric and game server container log on
+`$game_namespace`. A dashboard edited in the Grafana UI is reverted on the next resync. `make chart-test`
 parses every query.
 
 ## 4. Alerts
@@ -166,7 +180,7 @@ degrades or needs a look today. Each section is the runbook the alert links to.
 No controller replica answers `/metrics` for 5 minutes. Nothing reconciles: no new leases become
 Ready, expired leases are not cleaned up, builds and the token pool stand still. Running matches are
 not affected.
-**What to do:** `kubectl -n cs2 get pods -l app.kubernetes.io/component=controller`, then its events
+**What to do:** `kubectl -n spawnpoint get pods -l app.kubernetes.io/component=controller`, then its events
 and log (Logs dashboard, container `controller`). Crash loop on start: look for `Invalid ...`
 configuration lines (a bad HelmOp value) or a missing Secret. Running but not scraped: check the
 NetworkPolicy `spawnpoint-controller` and the VMServiceScrape target in vmagent.
@@ -175,7 +189,7 @@ NetworkPolicy `spawnpoint-controller` and the VMServiceScrape target in vmagent.
 
 No api replica answers for 5 minutes. Konventix cannot lease, renew or release servers, and new game
 server pods cannot claim a GSLT (they wait in `token-claim`).
-**What to do:** `kubectl -n cs2 get pods -l app.kubernetes.io/component=api`; readiness needs the
+**What to do:** `kubectl -n spawnpoint get pods -l app.kubernetes.io/component=api`; readiness needs the
 cache sync and the OIDC keys (Authentik reachable, `api.oidc.issuerURL` correct). Check the api log
 for `OIDC` errors.
 
@@ -304,26 +318,27 @@ container (steamcmd) are plain text.
 LogsQL examples (Grafana Explore, datasource VictoriaLogs):
 
 ```logsql
-# Everything of Spawnpoint in cs2 (not the game servers' own output)
-kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:in(controller, api, watcher, sidecar, token-claim, rcon-init, verifier)
+# Everything of Spawnpoint (production): its own pods in spawnpoint, the containers it adds in cs2
+# (not the game servers' own output)
+(kubernetes.pod_namespace:"spawnpoint" AND kubernetes.container_name:in(controller, api, watcher) OR kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:in(sidecar, token-claim, rcon-init, verifier))
 
-# Errors of the last hour, newest first
-kubernetes.pod_namespace:"cs2" AND level:error | sort by (_time) desc | limit 100
+# Errors of Spawnpoint's own pods in the last hour, newest first
+kubernetes.pod_namespace:"spawnpoint" AND level:error | sort by (_time) desc | limit 100
 
 # Reconcile errors of the lease controller
-kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:controller AND _msg:"Reconciler error" AND controller:serverlease
+kubernetes.pod_namespace:"spawnpoint" AND kubernetes.container_name:controller AND _msg:"Reconciler error" AND controller:serverlease
 
-# Who read the credentials of a lease (audit)
-kubernetes.pod_namespace:"cs2" AND logger:audit AND _msg:"Credentials requested" AND lease:"<lease name>"
+# Who read the credentials of a lease (audit, api)
+kubernetes.pod_namespace:"spawnpoint" AND logger:audit AND _msg:"Credentials requested" AND lease:"<lease name>"
 
-# Token claims that were not granted
-kubernetes.pod_namespace:"cs2" AND logger:audit AND _msg:~"Token claim" AND NOT result:granted
+# Token claims that were not granted (audit, api)
+kubernetes.pod_namespace:"spawnpoint" AND logger:audit AND _msg:~"Token claim" AND NOT result:granted
 
 # The sidecar of one game server
 kubernetes.pod_namespace:"cs2" AND kubernetes.pod_name:"cs2-competitive-abcde-fghij" AND kubernetes.container_name:sidecar
 
-# Webhook problems per event type
-kubernetes.pod_namespace:"cs2" AND _msg:in("Webhook delivery failed, retrying", "Gave up on webhook") | stats by (type) count()
+# Webhook problems per event type (controller)
+kubernetes.pod_namespace:"spawnpoint" AND _msg:in("Webhook delivery failed, retrying", "Gave up on webhook") | stats by (type) count()
 
 # steamcmd output of a build Job
 kubernetes.pod_namespace:"cs2" AND kubernetes.container_name:build AND kubernetes.pod_name:~"cs2-20412345-build"
