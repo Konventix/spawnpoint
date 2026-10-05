@@ -235,7 +235,7 @@ Map the lease onto the TMT2 match:
 - Players and TMT2 use the same address: a per-server LAN IP with game port 27015 (players
   `connect 10.99.142.111:27015`, plus `password <serverPassword>` if set). CSTV is on `tvPort`
   27020.
-- TMT2's log address is already configured cluster-wide (`http://tmt2.cs2.svc.cluster.local:8080`),
+- TMT2's log address is already configured per instance (`http://tmt2.tmt2.svc.cluster.local:8080`, dev `tmt2.tmt2-dev`),
   you do not need to set it per match. TMT2 registers it on the server itself via RCON.
 - Spawnpoint knows nothing about TMT2 or matches; everything match-specific is your side.
 
@@ -261,12 +261,17 @@ DELETE /v1/leases/lease-d74377905d39a64b
 TMT2's own contract is its `backend/swagger.json` (you get it separately); these are the points
 where it meets Spawnpoint. Field names below are from `IMatchCreateDto`.
 
-**Where TMT2 runs.** Namespace `cs2`, deployed from `kubernetes/fleet-workloads` `apps/tmt2/`:
-`http://tmt2.cs2.svc.cluster.local:8080` from inside the cluster, `https://tmt.cloud.sxcs.de`
-(internal ingress, 10/8 only) for people. Auth is a TMT2 access token as `Authorization: Bearer`
-(TMT2 keeps its tokens in `storage/access_tokens.json`). Konventix needs its own admin token; it
-should live in OpenBAO under Konventix's subtree (proposal `kv/rke2/prod/workloads/konventix/tmt2`,
-field `token`) — to be created by the operator.
+**Where TMT2 runs.** Two instances from `kubernetes/fleet-workloads` (Rancher project TMT2):
+
+| Instance | Namespace | In-cluster | Ingress (10/8 only) |
+|---|---|---|---|
+| Production | `tmt2` | `http://tmt2.tmt2.svc.cluster.local:8080` | `https://tmt.cloud.sxcs.de` |
+| Development (pairs with Spawnpoint dev) | `tmt2-dev` | `http://tmt2.tmt2-dev.svc.cluster.local:8080` | `https://tmt-dev.cloud.sxcs.de` |
+
+Auth is a TMT2 access token as `Authorization: Bearer` (TMT2 keeps its tokens in
+`storage/access_tokens.json` on its volume). Konventix gets a dedicated token per instance in
+OpenBAO: `kv/rke2/prod/workloads/konventix/tmt2` and `.../konventix/tmt2-dev`, field `token`
+(created by the operator, readable by Konventix's ESO identity).
 
 **Creating the match** (`POST /api/matches`):
 
@@ -274,7 +279,7 @@ field `token`) — to be created by the operator.
 |-|-|
 | `gameServer` | `{ip: endpoint.host, port: endpoint.port, rconPassword: <credentials.rconPassword>}` from the Ready lease (section 4.3). Always pass the server explicitly; do **not** use TMT2's own server pool (`/api/gameservers`) — Spawnpoint owns the servers. |
 | `matchEndAction` | **`NONE`**. Not `QUIT_SERVER`: an exiting server process looks like a crash to Agones, the lease would fail with `GameServerLost` (`lease.failed`) instead of being released cleanly. `KICK_ALL` is harmless but unnecessary, the release replaces the server anyway. |
-| `tmtLogAddress` | Leave unset: TMT2's cluster-wide `TMT_LOG_ADDRESS` (`http://tmt2.cs2.svc.cluster.local:8080`) is what the game server pods can reach. |
+| `tmtLogAddress` | Leave unset: each instance's `TMT_LOG_ADDRESS` (`http://tmt2.tmt2(-dev).svc.cluster.local:8080`) is what the game server pods can reach. |
 | `webhookUrl` / `webhookHeaders` | Konventix's endpoint for TMT2 events (separate from Spawnpoint's webhooks), with a header secret of your choice so you can authenticate TMT2. |
 | `passthrough` | The Spawnpoint lease id (and/or your match id), so every TMT2 event can be mapped back to the lease without a lookup. |
 | `mode` | `SINGLE` for tournament matches. |
@@ -458,7 +463,7 @@ Still open:
   only read via `credentials`; there is no request field for it).
 - Which labels Konventix sets (beyond `konventix.match-id`) and the Idempotency-Key format
   (proposal: `konventix-match-<match id>`).
-- The TMT2 admin token for Konventix (OpenBAO path, created by the operator) and the URL of
+- The URL of
   Konventix's TMT2 webhook endpoint (section 4.6).
 - Template names and TTLs per match type. Proposal: one template `cs2-competitive` with
   `defaultTTLSeconds` 7200 and `maxTTLSeconds` 21600 (spec §5.1).
