@@ -88,8 +88,8 @@ const (
 	// allocationRetryMin and allocationRetryMax bound the wait between allocation attempts.
 	allocationRetryMin = time.Second
 	allocationRetryMax = 15 * time.Second
-	// serverDataTimeout is how long an allocated GameServer may lack its public address or RCON
-	// password annotation before the lease fails; serverDataPoll is how often it is checked.
+	// serverDataTimeout is how long an allocated GameServer may lack its public address annotation
+	// or RCON password Secret before the lease fails; serverDataPoll is how often it is checked.
 	serverDataTimeout = 60 * time.Second
 	serverDataPoll    = 2 * time.Second
 	// conflictRetry is the wait after an optimistic-lock conflict or a foreign Secret.
@@ -361,29 +361,32 @@ func (r *ServerLeaseReconciler) allocating(ctx context.Context, run *leaseRun) e
 }
 
 // complete creates the credentials Secret and moves the lease to Ready, once the allocated
-// GameServer carries its public address and RCON password. Without them it waits up to
-// serverDataTimeout, then deletes the GameServer and fails the lease.
+// GameServer carries its public address and its RCON password Secret exists. Without them it
+// waits up to serverDataTimeout, then deletes the GameServer and fails the lease.
 func (r *ServerLeaseReconciler) complete(ctx context.Context, run *leaseRun, gs *agonesv1.GameServer) error {
 	host := gs.Annotations[spawnpointv1alpha1.AnnotationPublicAddress]
-	password, hasPassword := gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword]
-	if host == "" || !hasPassword || password == "" {
+	password, err := r.rconPassword(ctx, gs)
+	if err != nil {
+		return err
+	}
+	if host == "" || password == "" {
 		var missing []string
 		if host == "" {
-			missing = append(missing, spawnpointv1alpha1.AnnotationPublicAddress)
+			missing = append(missing, "annotation "+spawnpointv1alpha1.AnnotationPublicAddress)
 		}
 		if password == "" {
-			missing = append(missing, spawnpointv1alpha1.AnnotationRCONPassword)
+			missing = append(missing, "RCON password Secret "+spawnpointv1alpha1.RCONSecretName(gs.Name))
 		}
 		if wait := run.st.AllocatedAt.Add(serverDataTimeout).Sub(run.now); wait > 0 {
 			r.setCondition(run, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionFalse, ReasonWaitingForServer,
-				fmt.Sprintf("GameServer %s lacks annotation(s) %s", gs.Name, strings.Join(missing, ", ")))
+				fmt.Sprintf("GameServer %s lacks %s", gs.Name, strings.Join(missing, ", ")))
 			run.requeueAfter(min(wait, serverDataPoll))
 			return nil
 		}
 		if err := r.deleteGameServer(ctx, gs); err != nil {
 			return err
 		}
-		r.fail(run, ReasonServerNotReady, fmt.Sprintf("GameServer %s still lacks annotation(s) %s %s after allocation",
+		r.fail(run, ReasonServerNotReady, fmt.Sprintf("GameServer %s still lacks %s %s after allocation",
 			gs.Name, strings.Join(missing, ", "), serverDataTimeout), gs)
 		return nil
 	}
@@ -461,7 +464,11 @@ func (r *ServerLeaseReconciler) ready(ctx context.Context, run *leaseRun) error 
 	}
 
 	// The Secret is immutable and owned by the lease; recreate it if someone deleted it.
-	if password := gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword]; password != "" {
+	password, err := r.rconPassword(ctx, gs)
+	if err != nil {
+		return err
+	}
+	if password != "" {
 		conflict, err := r.ensureSecret(ctx, run.lease, password)
 		if err != nil {
 			return err
@@ -696,6 +703,38 @@ func belongsToLease(gs *agonesv1.GameServer, lease *spawnpointv1alpha1.ServerLea
 	}
 	uid, ok := gs.Annotations[spawnpointv1alpha1.AnnotationLeaseUID]
 	return !ok || uid == string(lease.UID)
+}
+
+// rconPassword returns the RCON password of a GameServer from its Secret "<gameserver>-rcon",
+// which the api role's internal endpoint wrote for the sidecar (spec §7, §9). It reads past the
+// cache (the manager does not watch Secrets) and trusts only a Secret controlled by this
+// GameServer. Empty means not there (yet).
+//
+// Migration: GameServers started by a sidecar from before the endpoint carry the password as the
+// annotation AnnotationRCONPassword instead. For one release the annotation is the fallback, so
+// leases on servers of the old Fleet still work while the Fleets roll (docs/deployment.md).
+func (r *ServerLeaseReconciler) rconPassword(ctx context.Context, gs *agonesv1.GameServer) (string, error) {
+	secret := &corev1.Secret{}
+	key := types.NamespacedName{Namespace: gs.Namespace, Name: spawnpointv1alpha1.RCONSecretName(gs.Name)}
+	err := r.APIReader.Get(ctx, key, secret)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return "", fmt.Errorf("reading the RCON password Secret of GameServer %s: %w", gs.Name, err)
+	case !metav1.IsControlledBy(secret, gs):
+		logf.FromContext(ctx).Info("RCON password Secret does not belong to the GameServer, ignoring it",
+			"secret", secret.Name, "gameserver", gs.Name)
+	default:
+		if password := string(secret.Data[spawnpointv1alpha1.RCONSecretKey]); password != "" {
+			return password, nil
+		}
+	}
+	// Legacy fallback (remove in the release after the internal endpoint): older sidecars.
+	if password := gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword]; password != "" {
+		logf.FromContext(ctx).V(1).Info("Using the legacy RCON password annotation of an older sidecar", "gameserver", gs.Name)
+		return password, nil
+	}
+	return "", nil
 }
 
 // ensureSecret creates the lease's immutable credentials Secret, or replaces it if it holds another

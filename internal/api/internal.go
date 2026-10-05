@@ -40,15 +40,14 @@ import (
 
 // Defaults of the internal API (spec §7, internal endpoints).
 const (
-	DefaultInternalAudience      = "spawnpoint-internal"
-	DefaultGameServerSA          = "agones-sdk"
-	internalRealm                = "spawnpoint-internal"
-	extraPodName                 = "authentication.kubernetes.io/pod-name"
-	extraPodUID                  = "authentication.kubernetes.io/pod-uid"
-	poolExhaustedRetryAfter      = 10
-	defaultClaimRounds           = 10
-	internalRequestBodyLimit     = 4 << 10
-	internalOperationClaimTokens = "claimToken"
+	DefaultInternalAudience  = "spawnpoint-internal"
+	DefaultGameServerSA      = "agones-sdk"
+	internalRealm            = "spawnpoint-internal"
+	extraPodName             = "authentication.kubernetes.io/pod-name"
+	extraPodUID              = "authentication.kubernetes.io/pod-uid"
+	poolExhaustedRetryAfter  = 10
+	defaultClaimRounds       = 10
+	internalRequestBodyLimit = 4 << 10
 )
 
 // The problem types of the internal contract (api/openapi/internal.yaml).
@@ -78,11 +77,11 @@ func (k KubeTokenReviewer) Review(ctx context.Context, token string, audiences [
 }
 
 // InternalServer implements the internal API (internalgen.StrictServerInterface): the token claim
-// of the game server pods (spec §7, §6.5).
+// and the RCON password of the game server pods (spec §7, §6.5, §9).
 type InternalServer struct {
-	// Client patches the status of SteamServerAccounts.
+	// Client patches the status of SteamServerAccounts and creates RCON password Secrets.
 	Client client.Client
-	// APIReader reads pods, GameServers, SteamServerAccounts and token Secrets past any cache.
+	// APIReader reads pods, GameServers, SteamServerAccounts, token and RCON Secrets past any cache.
 	APIReader client.Reader
 	// Namespace of the game servers and the token pool.
 	Namespace string
@@ -92,7 +91,7 @@ type InternalServer struct {
 	Audience string
 	// Reviewer authenticates the tokens.
 	Reviewer TokenReviewer
-	// Log is the request log; Audit receives one line per claim, never with the token.
+	// Log is the request log; Audit receives one line per call, never with the token or password.
 	Log   logr.Logger
 	Audit logr.Logger
 	// Now returns the current time. Nil means time.Now.
@@ -262,7 +261,7 @@ func (g *internalGate) authenticate(r *http.Request) (*podIdentity, *Problem) {
 	wantUser := fmt.Sprintf("system:serviceaccount:%s:%s", s.Namespace, s.ServiceAccount)
 	if status.User.Username != wantUser {
 		s.Log.Info("Rejected token of another identity", "user", status.User.Username)
-		return nil, blankProblem(ctx, http.StatusForbidden, "only game server pods may claim tokens")
+		return nil, blankProblem(ctx, http.StatusForbidden, "only game server pods may call the internal API")
 	}
 	id := &podIdentity{username: status.User.Username}
 	if v := status.User.Extra[extraPodName]; len(v) == 1 {

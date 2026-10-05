@@ -72,7 +72,7 @@ external fonts or CDNs, so the page works in the LAN without internet.
   `spawnpoint-ui-release`; the cache watches only those two objects there, by name). **No
   Secrets, ConfigMaps or Pods.** The server additionally refuses any Secret read in code.
 - **No credentials on the page:** the cache transform drops the `agones.dev/sdk-rcon-password`
-  annotation and the pod templates of GameServers and Fleets before anything is stored; the views copy
+  annotation (only GameServers of sidecars before the internal RCON endpoint still carry it) and the pod templates of GameServers and Fleets before anything is stored; the views copy
   only the fields they show (no template `env`, no `configBundleURL`, no `tokenSecretRef`). Tests
   (`internal/ui/ui_test.go`, `hack/kind-ui-smoke.sh`) assert that no Secret value and no RCON password
   appears on any page.

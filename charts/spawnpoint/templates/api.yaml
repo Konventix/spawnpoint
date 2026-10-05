@@ -53,14 +53,14 @@ spec:
             - --api-bind-address=:8080
             - --oidc-issuer-url={{ required "api.oidc.issuerURL is required" $a.oidc.issuerURL }}
             - --oidc-audience={{ required "api.oidc.audience is required" $a.oidc.audience }}
-            {{- if $a.internal.enabled }}
-            # Token claim of the game server pods (spec §7), its own port for the NetworkPolicy. The
-            # callers are the pods of ServiceAccount <gameServerServiceAccount> in the game namespace.
+            {{- if not $a.internal.enabled }}
+            {{- fail "api.internal.enabled=false is no longer supported: every game server stores its RCON password through the internal endpoint and never becomes Ready without it (spec §7, §9)" }}
+            {{- end }}
+            # Token claim and RCON password of the game server pods (spec §7), its own port for the
+            # NetworkPolicy. The callers are the pods of ServiceAccount <gameServerServiceAccount> in
+            # the game namespace.
             - --internal-bind-address=:{{ $a.internal.port }}
             - --gameserver-service-account={{ $a.internal.gameServerServiceAccount }}
-            {{- else }}
-            - --internal-bind-address=
-            {{- end }}
             {{- include "spawnpoint.logArgs" . | nindent 12 }}
             {{- range $a.extraArgs }}
             - {{ . | quote }}

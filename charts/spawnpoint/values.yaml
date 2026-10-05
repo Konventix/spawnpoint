@@ -151,10 +151,11 @@ api:
   # Minimum available api pods during voluntary disruptions (only rendered with replicas > 1).
   pdb:
     minAvailable: 1
-  # Internal endpoints for game server pods (token claim, M8, spec §7): --internal-bind-address,
-  # an extra Service port, reachable from the pods in the game namespace (NetworkPolicy). Needed
-  # whenever a template runs with steamToken required; the controller points token-claim at
-  # http://<service.name>.<release namespace>.svc.cluster.local:<port>.
+  # Internal endpoints for game server pods (token claim and RCON password, spec §7):
+  # --internal-bind-address, an extra Service port, reachable from the pods in the game namespace
+  # (NetworkPolicy). Required: every game server's sidecar stores its RCON password there before
+  # the server becomes Ready, so enabled: false fails the rendering. The controller points
+  # token-claim and sidecar at http://<service.name>.<release namespace>.svc.cluster.local:<port>.
   internal:
     enabled: true
     port: 8082
@@ -238,7 +239,7 @@ versionWatcher:
 
 # Pod-level NetworkPolicies for the pods in the release namespace (spec §12). Ingress only: the API
 # from Konventix, metrics from the monitoring namespace, the api's internal claim port from the game
-# namespace (gameNamespace, always when api.internal.enabled). Egress stays open on purpose: the controller talks to the Kubernetes API,
+# namespace (gameNamespace). Egress stays open on purpose: the controller talks to the Kubernetes API,
 # Steam, Konventix (webhooks) and the api to Authentik (JWKS); none of those has a stable address
 # a policy could name.
 networkPolicy:

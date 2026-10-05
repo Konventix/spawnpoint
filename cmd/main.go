@@ -262,11 +262,11 @@ func main() {
 	flag.DurationVar(&poolCfg.SyncInterval, "steam-sync-interval", controller.DefaultSteamSyncInterval,
 		"Controller: how often every account is compared with the Steam Web API (GetAccountList).")
 	flag.StringVar(&fleetCfg.InternalAPIURL, "internal-api-url", controller.DefaultInternalAPIURL,
-		"Controller and token-claim: base URL of the api role's internal endpoints, as the game server pods "+
+		"Controller, token-claim and sidecar: base URL of the api role's internal endpoints, as the game server pods "+
 			"reach it: http://<api Service>.<release namespace>.svc.cluster.local:<port>.")
 	var internalTokenFile, steamTokenFile string
 	flag.StringVar(&internalTokenFile, "internal-token-file", controller.InternalTokenFile,
-		"token-claim: the projected ServiceAccount token (audience spawnpoint-internal).")
+		"token-claim and sidecar: the projected ServiceAccount token (audience spawnpoint-internal).")
 	flag.StringVar(&steamTokenFile, "steam-token-file", "",
 		"token-claim (default "+controller.SteamTokenFile+") and fake game server: file with the GSLT.")
 	var webhookCfg notify.Config
@@ -330,7 +330,7 @@ func main() {
 	case controller.RoleSidecar:
 		sidecarOpts.RCONAddress = verifierOpts.Address
 		sidecarOpts.PasswordFile = cmp.Or(passwordFile, controller.RCONPasswordFile)
-		os.Exit(runSidecar(sidecarOpts))
+		os.Exit(runSidecar(sidecarOpts, &sidecar.HTTPStore{APIURL: fleetCfg.InternalAPIURL, TokenFile: internalTokenFile}))
 	case roleVersionWatcher:
 		watchOpts.Namespace = namespace
 		watchOpts.Game = spawnpointv1alpha1.Game(game)
@@ -734,7 +734,7 @@ func runRCONInit(path string) int {
 
 // runSidecar connects to the Agones SDK server of the pod and runs the sidecar (spec §9) until the
 // pod stops. It returns the process exit code.
-func runSidecar(o sidecar.Options) int {
+func runSidecar(o sidecar.Options, store sidecar.PasswordStore) int {
 	log := ctrl.Log.WithName("sidecar")
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
@@ -753,7 +753,7 @@ func runSidecar(o sidecar.Options) int {
 		case <-time.After(2 * time.Second):
 		}
 	}
-	if err := sidecar.Run(ctrl.LoggerInto(ctx, log), sdk, o); err != nil {
+	if err := sidecar.Run(ctrl.LoggerInto(ctx, log), sdk, store, o); err != nil {
 		log.Error(err, "Sidecar stopped, health pings end")
 		return 1
 	}

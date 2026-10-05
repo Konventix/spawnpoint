@@ -32,14 +32,15 @@ const (
 
 	// SDKAnnotationPrefix is what the Agones SDK puts in front of keys passed to SetAnnotation.
 	SDKAnnotationPrefix = "agones.dev/sdk-"
-	// SDKKeyRCONPassword is the SetAnnotation key under which the sidecar publishes the RCON
-	// password of its server (PoC, spec §9): annotation AnnotationRCONPassword.
-	SDKKeyRCONPassword = "rcon-password"
 	// SDKKeyPublicAddress is the SetAnnotation key under which the sidecar publishes "<ip>:27015"
 	// once the server answers RCON: annotation AnnotationSDKPublicAddress.
 	SDKKeyPublicAddress = "public-address"
-	// AnnotationRCONPassword is the GameServer annotation with the RCON password.
-	AnnotationRCONPassword = SDKAnnotationPrefix + SDKKeyRCONPassword
+	// AnnotationRCONPassword is the GameServer annotation under which sidecars before the internal
+	// RCON password endpoint (spec §7, §19) published the RCON password. Current sidecars never set
+	// it; the lease controller reads it only as a fallback for GameServers of an older sidecar, and
+	// the status UI drops it. Remove it with that fallback in the release after the one
+	// that introduced the endpoint (docs/deployment.md, upgrade notes).
+	AnnotationRCONPassword = SDKAnnotationPrefix + "rcon-password"
 	// AnnotationSDKPublicAddress is the GameServer annotation with the address the server started
 	// with.
 	AnnotationSDKPublicAddress = SDKAnnotationPrefix + SDKKeyPublicAddress
@@ -54,3 +55,19 @@ const (
 	// new lease that reuses the name of a released one never adopts its predecessor's server.
 	AnnotationLeaseUID = "spawnpoint.sxcs.de/lease-uid"
 )
+
+// The RCON password Secret of a GameServer (spec §7, §9): the api role's internal endpoint
+// POST /internal/v1/rcon-password writes it for the sidecar, the lease controller reads it.
+const (
+	// RCONSecretSuffix is appended to the GameServer name: Secret "<gameserver>-rcon".
+	RCONSecretSuffix = "-rcon"
+	// RCONSecretKey is the key of the password in that Secret.
+	RCONSecretKey = "rconPassword"
+	// LabelGameServer names the GameServer a per-GameServer object (Service, RCON Secret) belongs to.
+	LabelGameServer = "spawnpoint.sxcs.de/gameserver"
+)
+
+// RCONSecretName is the name of the RCON password Secret of a GameServer.
+func RCONSecretName(gameServer string) string {
+	return gameServer + RCONSecretSuffix
+}

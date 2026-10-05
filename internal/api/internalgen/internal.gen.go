@@ -56,6 +56,31 @@ type Problem struct {
 	Type     string  `json:"type"`
 }
 
+// RconPasswordRequest Example: {"gameServer":"cs2-competitive-abcde-xyz12","password":"0123456789abcdef0123456789abcdef"}
+type RconPasswordRequest struct {
+	// GameServer Name of the Agones GameServer (equals its pod name).
+	//
+	// Example: cs2-competitive-abcde-xyz12
+	GameServer GameServerName `json:"gameServer"`
+
+	// Password The server's RCON password as `rcon-init` wrote it (32 hex characters). Secret; never
+	// log it.
+	Password string `json:"password"`
+}
+
+// RconPasswordResponse Example: {"gameServer":"cs2-competitive-abcde-xyz12","secret":"cs2-competitive-abcde-xyz12-rcon"}
+type RconPasswordResponse struct {
+	// GameServer Name of the Agones GameServer (equals its pod name).
+	//
+	// Example: cs2-competitive-abcde-xyz12
+	GameServer GameServerName `json:"gameServer"`
+
+	// Secret Name of the Secret that holds the password (`<gameServer>-rcon`).
+	//
+	// Example: cs2-competitive-abcde-xyz12-rcon
+	Secret string `json:"secret"`
+}
+
 // BadRequest RFC 9457 problem details.
 type BadRequest = Problem
 
@@ -65,17 +90,26 @@ type Forbidden = Problem
 // NotFound RFC 9457 problem details.
 type NotFound = Problem
 
+// RconPasswordConflict RFC 9457 problem details.
+type RconPasswordConflict = Problem
+
 // ServiceUnavailable RFC 9457 problem details.
 type ServiceUnavailable = Problem
 
 // Unauthorized RFC 9457 problem details.
 type Unauthorized = Problem
 
+// StoreRconPasswordJSONRequestBody defines body for StoreRconPassword for application/json ContentType.
+type StoreRconPasswordJSONRequestBody = RconPasswordRequest
+
 // ClaimTokenJSONRequestBody defines body for ClaimToken for application/json ContentType.
 type ClaimTokenJSONRequestBody = ClaimRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// StoreRconPassword Store the RCON password of the calling game server
+	// (POST /internal/v1/rcon-password)
+	StoreRconPassword(w http.ResponseWriter, r *http.Request)
 	// ClaimToken Claim the GSLT for the calling game server
 	// (POST /internal/v1/tokens/claim)
 	ClaimToken(w http.ResponseWriter, r *http.Request)
@@ -89,6 +123,20 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// StoreRconPassword operation middleware
+func (siw *ServerInterfaceWrapper) StoreRconPassword(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StoreRconPassword(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ClaimToken operation middleware
 func (siw *ServerInterfaceWrapper) ClaimToken(w http.ResponseWriter, r *http.Request) {
@@ -225,6 +273,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/tokens/claim", wrapper.ClaimToken)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/rcon-password", wrapper.StoreRconPassword)
 
 	return m
 }
@@ -234,6 +283,8 @@ type BadRequestApplicationProblemPlusJSONResponse Problem
 type ForbiddenApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
+
+type RconPasswordConflictApplicationProblemPlusJSONResponse Problem
 
 type ServiceUnavailableResponseHeaders struct {
 	RetryAfter *int
@@ -245,6 +296,137 @@ type ServiceUnavailableApplicationProblemPlusJSONResponse struct {
 }
 
 type UnauthorizedApplicationProblemPlusJSONResponse Problem
+
+type StoreRconPasswordRequestObject struct {
+	Body *StoreRconPasswordJSONRequestBody
+}
+
+type StoreRconPasswordResponseObject interface {
+	VisitStoreRconPasswordResponse(w http.ResponseWriter) error
+}
+
+type StoreRconPassword200ResponseHeaders struct {
+	CacheControl *string
+}
+
+type StoreRconPassword200JSONResponse struct {
+	Body    RconPasswordResponse
+	Headers StoreRconPassword200ResponseHeaders
+}
+
+func (response StoreRconPassword200JSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		w.Header().Set("Cache-Control", fmt.Sprint(*response.Headers.CacheControl))
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword400ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword401ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword403ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword404ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword409ApplicationProblemPlusJSONResponse struct {
+	RconPasswordConflictApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword409ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StoreRconPassword503ApplicationProblemPlusJSONResponse struct {
+	ServiceUnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response StoreRconPassword503ApplicationProblemPlusJSONResponse) VisitStoreRconPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type ClaimTokenRequestObject struct {
 	Body *ClaimTokenJSONRequestBody
@@ -363,6 +545,9 @@ func (response ClaimToken503ApplicationProblemPlusJSONResponse) VisitClaimTokenR
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// StoreRconPassword Store the RCON password of the calling game server
+	// (POST /internal/v1/rcon-password)
+	StoreRconPassword(ctx context.Context, request StoreRconPasswordRequestObject) (StoreRconPasswordResponseObject, error)
 	// ClaimToken Claim the GSLT for the calling game server
 	// (POST /internal/v1/tokens/claim)
 	ClaimToken(ctx context.Context, request ClaimTokenRequestObject) (ClaimTokenResponseObject, error)
@@ -405,6 +590,37 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// StoreRconPassword operation middleware
+func (sh *strictHandler) StoreRconPassword(w http.ResponseWriter, r *http.Request) {
+	var request StoreRconPasswordRequestObject
+
+	var body StoreRconPasswordJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.StoreRconPassword(ctx, request.(StoreRconPasswordRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StoreRconPassword")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StoreRconPasswordResponseObject); ok {
+		if err := validResponse.VisitStoreRconPasswordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // ClaimToken operation middleware

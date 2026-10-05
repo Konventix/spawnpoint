@@ -142,8 +142,24 @@ var _ = Describe("ServerTemplate Controller", func() {
 		))
 		side := pod.Containers[1]
 		Expect(side.Name).To(Equal(sidecarContainer))
-		Expect(side.Args).To(ContainElements("--role="+RoleSidecar, "--rcon-password-file="+RCONPasswordFile))
+		Expect(side.Args).To(ContainElements("--role="+RoleSidecar, "--rcon-password-file="+RCONPasswordFile,
+			"--internal-api-url=http://spawnpoint-api.spawnpoint.svc:8082", "--internal-token-file="+InternalTokenFile))
 		Expect(side.Args).To(ContainElements(testLogArgs), "sidecar logs like the controller (JSON)")
+		By("the sidecar, and only it, gets the projected token for the internal API (RCON password, spec §9)")
+		Expect(side.VolumeMounts).To(ContainElement(
+			corev1.VolumeMount{Name: internalTokenVolume, MountPath: InternalTokenDir, ReadOnly: true}))
+		for _, c := range append(pod.InitContainers, cs2) {
+			Expect(c.VolumeMounts).NotTo(ContainElement(HaveField("Name", internalTokenVolume)), "container %s", c.Name)
+		}
+		var sidecarToken *corev1.ProjectedVolumeSource
+		for _, v := range pod.Volumes {
+			if v.Name == internalTokenVolume {
+				sidecarToken = v.Projected
+			}
+		}
+		Expect(sidecarToken).NotTo(BeNil())
+		Expect(sidecarToken.Sources).To(ConsistOf(corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: InternalAudience, ExpirationSeconds: new(int64(600)), Path: "token"}}))
 		for _, c := range append(pod.InitContainers, side) {
 			Expect(c.Resources.Limits).To(Equal(c.Resources.Requests), "container %s", c.Name)
 			Expect(c.VolumeMounts).To(ContainElement(HaveField("MountPath", saTokenPath)), "container %s", c.Name)
@@ -208,9 +224,19 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(projected).NotTo(BeNil())
 		Expect(projected.Sources).To(ConsistOf(corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
 			Audience: InternalAudience, ExpirationSeconds: new(int64(600)), Path: "token"}}))
+		tokenVolumes := 0
+		for _, v := range pod.Volumes {
+			if v.Name == internalTokenVolume {
+				tokenVolumes++
+			}
+		}
+		Expect(tokenVolumes).To(Equal(1), "token-claim and sidecar share one projected token volume")
 		for _, c := range pod.Containers {
+			if c.Name == sidecarContainer {
+				continue
+			}
 			for _, m := range c.VolumeMounts {
-				Expect(m.Name).NotTo(Equal(internalTokenVolume), "only token-claim sees the projected token (%s)", c.Name)
+				Expect(m.Name).NotTo(Equal(internalTokenVolume), "only token-claim and sidecar see the projected token (%s)", c.Name)
 			}
 		}
 		Expect(pod.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: SteamTokenEnv, Value: "required"}))
