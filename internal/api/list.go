@@ -46,6 +46,11 @@ type continueToken struct {
 
 const continueTokenVersion = 1
 
+// maxKubePagesPerList bounds the Kubernetes list calls of one GET /v1/leases with limit: a small
+// limit with filters that match little would otherwise walk all leases in pages of a few items.
+// When it is reached the page is returned short (maybe empty) with a continue token.
+const maxKubePagesPerList = 10
+
 func encodeContinue(t continueToken) string {
 	data, _ := json.Marshal(t)
 	return base64.RawURLEncoding.EncodeToString(data)
@@ -106,7 +111,8 @@ func leaseLabels(l *spawnpointv1alpha1.ServerLease) labels.Set {
 // pagination (GET /v1/leases). It reads from the API, not the cache: continue tokens are
 // Kubernetes continue tokens, so the pages of one list come from one consistent snapshot and
 // expire like Kubernetes tokens (410). The filters apply to spec.labels and status.phase, which
-// Kubernetes cannot select on, so a page is filled from as many Kubernetes pages as needed.
+// Kubernetes cannot select on, so a page is filled from Kubernetes pages, at most
+// maxKubePagesPerList of them; then it is returned short with a continue token.
 func (s *Server) ListLeases(ctx context.Context, req gen.ListLeasesRequestObject) (gen.ListLeasesResponseObject, error) {
 	p := req.Params
 	opts := []client.ListOption{client.InNamespace(s.Namespace)}
@@ -144,7 +150,7 @@ func (s *Server) ListLeases(ctx context.Context, req gen.ListLeasesRequestObject
 	}
 
 	items := []gen.Lease{}
-	for {
+	for pages := 1; ; pages++ {
 		pageOpts := slices.Clone(opts)
 		if limit > 0 {
 			pageOpts = append(pageOpts, client.Limit(int64(limit-len(items))))
@@ -169,7 +175,7 @@ func (s *Server) ListLeases(ctx context.Context, req gen.ListLeasesRequestObject
 			}
 		}
 		kubeContinue = list.Continue
-		if kubeContinue == "" || limit == 0 || len(items) >= limit {
+		if kubeContinue == "" || limit == 0 || len(items) >= limit || pages >= maxKubePagesPerList {
 			break
 		}
 	}

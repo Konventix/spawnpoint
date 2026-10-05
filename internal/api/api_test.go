@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -957,5 +958,58 @@ func TestEventStreamFromInformers(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no event from the informer")
+	}
+}
+
+// countingReader counts List calls.
+type countingReader struct {
+	client.Reader
+	lists atomic.Int64
+}
+
+func (r *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	r.lists.Add(1)
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// TestListLeasesBoundsKubernetesPages: limit=1 with a filter that matches nothing must not walk all
+// leases in pages of one; after maxKubePagesPerList Kubernetes pages the answer is a short (here
+// empty) page with a continue token, and following the tokens ends the list.
+func TestListLeasesBoundsKubernetesPages(t *testing.T) {
+	reader := &countingReader{Reader: k8s}
+	h := newHarness(t, func(s *Server) { s.APIReader = reader })
+	createTemplate(t, "tpl-pages")
+	n := 2*maxKubePagesPerList + 3
+	for i := range n {
+		key := fmt.Sprintf("pages-%d", i)
+		t.Cleanup(func() { deleteLeaseNow(leaseName(key)) })
+		h.expect(h.do(http.MethodPost, "/v1/leases", map[string]any{"template": "tpl-pages", "labels": map[string]string{"test": "pages"}},
+			withKey(key)), http.StatusAccepted, "")
+	}
+	query := "label=test%3Dnothing-matches&limit=1"
+	requests := 0
+	for {
+		reader.lists.Store(0)
+		resp := h.do(http.MethodGet, "/v1/leases?"+query, nil)
+		h.expect(resp, http.StatusOK, "")
+		requests++
+		if got := reader.lists.Load(); got > maxKubePagesPerList {
+			t.Fatalf("one request made %d Kubernetes list calls, want at most %d", got, maxKubePagesPerList)
+		}
+		var l gen.LeaseList
+		resp.decode(t, &l)
+		if len(l.Items) != 0 {
+			t.Fatalf("items %v", l.Items)
+		}
+		if l.Continue == nil {
+			break
+		}
+		if requests > n {
+			t.Fatal("pagination does not end")
+		}
+		query = "label=test%3Dnothing-matches&limit=1&continue=" + url.QueryEscape(*l.Continue)
+	}
+	if requests < 3 {
+		t.Fatalf("%d requests for at least %d leases in pages of one, want the list split", requests, n)
 	}
 }

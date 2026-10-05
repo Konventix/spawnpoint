@@ -407,8 +407,8 @@ GET /v1/leases?phase=Allocating&phase=Ready&limit=100
 - `label` is an equality-only label selector (`k=v[,k2=v2]`, all must match); `phase` can be
   repeated. All existing leases are listed, including `Expired` and `Failed` ones.
 - Pagination is optional: without `limit` you get everything. With `limit`, pass `continue` back
-  unchanged (with the same filters) until the response has none; `410 continue-expired` means start
-  over.
+  unchanged (with the same filters) until the response has none; a page can be shorter than `limit`
+  (even empty) and still have `continue`. `410 continue-expired` means start over.
 - Reconcile both ways: a lease that is `Ready` but whose match is finished or unknown to you ->
   `DELETE` it; a match that should have a server but whose lease is `Expired`, `Failed` or missing
   -> handle as in section 6.

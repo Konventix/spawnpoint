@@ -165,7 +165,8 @@ paths:
           matching leases are returned in one response. With `limit` at most that many items are
           returned; if more exist the response carries an opaque `continue` token. Pass it
           unchanged (together with the same filters) to get the next page; the last page has no
-          `continue`. The pages of one list belong to the same consistent snapshot. A token is
+          `continue`. A page may hold fewer items than `limit`, even none, and still carry
+          `continue`: only a response without `continue` ends the list. The pages of one list belong to the same consistent snapshot. A token is
           only valid for a limited time (a few minutes); an expired token yields `410`, type
           `.../continue-expired`, and the client restarts the list without `continue`. A malformed
           token yields `400`, type `.../invalid-continue`.
