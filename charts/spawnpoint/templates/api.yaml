@@ -106,7 +106,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
-# Konventix calls http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7). No Ingress.
+# In-cluster: http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7); from outside the cluster
+# through the internal Ingress below (api.ingress, only /v1).
 apiVersion: v1
 kind: Service
 metadata:
@@ -128,6 +129,13 @@ spec:
       targetPort: internal
       protocol: TCP
     {{- end }}
+{{- if $a.ingress.enabled }}
+---
+# Internal face only (class nginx, 10/8). Only the path prefix /v1 (the REST API, bearer token
+# required): /metrics, /healthz and /readyz share the port and stay unrouted; the internal claim port
+# is not in the Service port the Ingress points at.
+{{ include "spawnpoint.internalIngress" (dict "root" . "component" "api" "name" "spawnpoint-api" "ingress" $a.ingress "service" $a.service.name "paths" (list "/v1")) }}
+{{- end }}
 {{- if gt (int $a.replicas) 1 }}
 ---
 apiVersion: policy/v1

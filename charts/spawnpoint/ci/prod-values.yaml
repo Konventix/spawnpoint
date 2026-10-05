@@ -18,3 +18,11 @@ api:
     audience: spawnpoint
   internal:
     enabled: true
+  ingress:
+    enabled: true
+    host: spawnpoint-api.cloud.sxcs.de
+ui:
+  enabled: true
+  addressPoolSize: 41
+  ingress:
+    host: spawnpoint.cloud.sxcs.de

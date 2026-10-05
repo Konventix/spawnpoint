@@ -21,6 +21,17 @@
       "pattern": "^[^:@]+(:[^:@]+)?(@sha256:[a-f0-9]{64})?$",
       "not": {"pattern": ":latest(@|$)"}
     },
+    "internalIngress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "host": {"type": "string"},
+        "tlsSecretName": {"type": "string"},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
     "podPlacement": {
       "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
       "tolerations": {"type": "array"},
@@ -147,6 +158,7 @@
             "port": {"type": "integer", "minimum": 1, "maximum": 65535}
           }
         },
+        "ingress": {"$ref": "#/definitions/internalIngress"},
         "pdb": {
           "type": "object",
           "additionalProperties": false,
@@ -161,6 +173,32 @@
             "gameServerServiceAccount": {"type": "string", "minLength": 1}
           }
         },
+        "extraArgs": {"$ref": "#/definitions/stringList"},
+        "extraEnv": {"type": "array"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "nodeSelector": {"$ref": "#/definitions/podPlacement/nodeSelector"},
+        "tolerations": {"$ref": "#/definitions/podPlacement/tolerations"},
+        "affinity": {"$ref": "#/definitions/podPlacement/affinity"},
+        "podAnnotations": {"$ref": "#/definitions/podPlacement/podAnnotations"}
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "addressPoolSize": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "timeZone": {"type": "string", "minLength": 1},
+        "refresh": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"},
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+          }
+        },
+        "ingress": {"$ref": "#/definitions/internalIngress"},
         "extraArgs": {"$ref": "#/definitions/stringList"},
         "extraEnv": {"type": "array"},
         "resources": {"$ref": "#/definitions/resources"},
@@ -189,7 +227,19 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "apiFromNamespaces": {"$ref": "#/definitions/stringList"},
-        "metricsFromNamespaces": {"$ref": "#/definitions/stringList"}
+        "metricsFromNamespaces": {"$ref": "#/definitions/stringList"},
+        "internalIngressFrom": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace"],
+            "properties": {
+              "namespace": {"type": "string", "minLength": 1},
+              "podLabels": {"type": "object", "additionalProperties": {"type": "string"}}
+            }
+          }
+        }
       }
     },
     "commonLabels": {"type": "object", "additionalProperties": {"type": "string"}}

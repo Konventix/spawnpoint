@@ -1,0 +1,45 @@
+{{- /* RBAC of the ui role, same pattern as rbac.yaml: the rules come from the generated Role
+spawnpoint-ui (files/rbac/ui-role.yaml, markers in internal/ui/rbac.go, copied by make chart-sync),
+never written here. Read-only and namespace-scoped; a cluster-scoped rule would be a mistake. */ -}}
+{{- if .Values.ui.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $split := include "spawnpoint.splitRules" (dict "root" $ "file" "files/rbac/ui-role.yaml") | fromYaml }}
+{{- if $split.cluster }}{{- fail "files/rbac/ui-role.yaml has cluster-scoped rules; the ui role must stay namespaced" }}{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spawnpoint-ui
+  namespace: {{ $ns }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spawnpoint-ui
+  namespace: {{ $ns }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+rules:
+  {{- toYaml $split.namespaced | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spawnpoint-ui
+  namespace: {{ $ns }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spawnpoint-ui
+subjects:
+  - kind: ServiceAccount
+    name: spawnpoint-ui
+    namespace: {{ $ns }}
+{{- end }}

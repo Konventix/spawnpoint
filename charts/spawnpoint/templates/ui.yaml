@@ -1,0 +1,139 @@
+{{- /* Read-only status page (role ui, spec §13, docs/ui.md): Deployment, Service, Ingress on the
+internal face only, NetworkPolicy that admits only the internal ingress controller. RBAC in ui-rbac.yaml. */ -}}
+{{- if .Values.ui.enabled }}
+{{- $u := .Values.ui }}
+{{- $selector := include "spawnpoint.selectorLabels" (dict "root" . "component" "ui") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spawnpoint-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+spec:
+  # Stateless, but a status page needs no high availability: one pod.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 8 }}
+      annotations:
+        kubectl.kubernetes.io/default-container: ui
+        {{- with $u.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: spawnpoint-ui
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "spawnpoint.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: ui
+          image: {{ include "spawnpoint.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/manager"]
+          args:
+            - --role=ui
+            - --namespace={{ .Release.Namespace }}
+            # One listener for the pages, /api/ui/summary, /healthz and /readyz.
+            - --ui-bind-address=:8080
+            - --ui-api-deployment=spawnpoint-api
+            - --ui-address-pool-size={{ $u.addressPoolSize }}
+            - --ui-timezone={{ $u.timeZone }}
+            - --ui-refresh={{ $u.refresh }}
+            {{- include "spawnpoint.logArgs" . | nindent 12 }}
+            {{- range $u.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with $u.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          # Ready once the informers have synced.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          securityContext:
+            {{- include "spawnpoint.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $u.resources | nindent 12 }}
+      {{- with $u.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $u.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $u.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $u.service.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $u.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- if $u.ingress.enabled }}
+---
+# Internal face only (class nginx, 10.97.142.200), certificate via cert-manager, nginx refuses every
+# client outside 10/8. The page has no login of its own (docs/ui.md).
+{{ include "spawnpoint.internalIngress" (dict "root" . "component" "ui" "name" "spawnpoint-ui" "ingress" $u.ingress "service" $u.service.name "paths" (list "/")) }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Only the internal ingress controller reaches the page (networkPolicy.internalIngressFrom).
+# Kubelet probes are host traffic and not affected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spawnpoint-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "ui") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- if .Values.networkPolicy.internalIngressFrom }}
+    - from:
+        {{- include "spawnpoint.internalIngressPeers" . | trim | nindent 8 }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

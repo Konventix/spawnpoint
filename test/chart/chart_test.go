@@ -216,6 +216,7 @@ func TestRBACMatchesGeneratedRules(t *testing.T) {
 	for role, file := range map[string]string{
 		"controller": "config/rbac/role.yaml",
 		"api":        "config/rbac/api/role.yaml",
+		"ui":         "config/rbac/ui/role.yaml",
 	} {
 		t.Run(role, func(t *testing.T) {
 			want := triples(generatedRules(t, file))

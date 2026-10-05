@@ -104,6 +104,20 @@ api:
     # Konventix calls http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7).
     name: spawnpoint-api
     port: 80
+  # Ingress on the internal face for Konventix outside the cluster (spec §7, §12). Only the path
+  # prefix /v1 is routed: /metrics, /healthz and /readyz (same port, unauthenticated) and the internal
+  # claim port never are. Auth stays the Authentik JWT. The NetworkPolicy additionally admits the
+  # internal ingress controller (networkPolicy.internalIngressFrom) to the http port. DNS: the internal
+  # resolver needs the host -> 10.97.142.200 (docs/deployment.md).
+  ingress:
+    enabled: false
+    className: nginx
+    # cs2: spawnpoint-api.cloud.sxcs.de, cs2-dev: spawnpoint-api-dev.cloud.sxcs.de
+    host: spawnpoint-api.cloud.sxcs.de
+    tlsSecretName: spawnpoint-api-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
   # Minimum available api pods during voluntary disruptions (only rendered with replicas > 1).
   pdb:
     minAvailable: 1
@@ -124,6 +138,46 @@ api:
       memory: 64Mi
     limits:
       memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+# Read-only status page (role ui, spec §13 "Status-Oberfläche", docs/ui.md): health traffic light,
+# servers, leases, builds, Steam pool. No login of its own: it is reachable only through the internal
+# ingress (class nginx, 10.0.0.0/8 whitelist) and its NetworkPolicy admits only that ingress
+# controller (networkPolicy.internalIngressFrom). It reads the CRDs, GameServers, Fleets, the game server Services, the leader Lease, the
+# api Deployment and WebhookGaveUp events; its Role has no Secrets.
+ui:
+  enabled: false
+  # Size of the MetalLB pool of the game server Services (gameserver: 10.99.142.110-150), shown as
+  # "addresses in use / pool size" (--ui-address-pool-size).
+  addressPoolSize: 41
+  # Time zone of every displayed time (--ui-timezone).
+  timeZone: Europe/Berlin
+  # Auto-refresh interval of the pages, at least 5s (--ui-refresh).
+  refresh: 10s
+  service:
+    name: spawnpoint-ui
+    port: 80
+  ingress:
+    enabled: true
+    # RKE2's internal ingress-nginx (10.97.142.200). The internal DNS resolver needs the host -> that IP.
+    className: nginx
+    host: spawnpoint.cloud.sxcs.de
+    # cert-manager writes the certificate into this Secret (annotation below).
+    tlsSecretName: spawnpoint-ui-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 10m
+      memory: 48Mi
+    limits:
+      memory: 192Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -162,6 +216,14 @@ networkPolicy:
   # its API port, so these namespaces reach that port (requests to /v1 still need a token).
   metricsFromNamespaces:
     - victoria-metrics
+  # Pods of the internal ingress controller: RKE2's ingress-nginx (class nginx) in kube-system, on the
+  # pod network (hostPort off, LoadBalancer 10.97.142.200). They may reach the ui (ui.enabled) and the
+  # api's http port (api.ingress.enabled).
+  internalIngressFrom:
+    - namespace: kube-system
+      podLabels:
+        app.kubernetes.io/name: rke2-ingress-nginx
+        app.kubernetes.io/component: controller
 
 # Labels added to every object.
 commonLabels: {}
