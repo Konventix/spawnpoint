@@ -10,7 +10,8 @@
 #      the api NetworkPolicy (reachable from namespace konventix only),
 #      and the M7 flow through the Service: GameBuild -> Verified (webhook build.verified) ->
 #      ServerTemplate with a ready server -> POST /v1/leases -> Ready (webhook lease.ready) ->
-#      credentials -> DELETE -> 404 (webhook lease.released), no RBAC errors in the controller log.
+#      credentials -> status UI (hack/kind-ui-smoke.sh) -> DELETE -> 404 (webhook lease.released),
+#      no RBAC errors in the controller log.
 # The release stays installed; the smoke objects are removed. `make kind-undeploy` (this script
 # with argument undeploy) removes the release, the helpers and the CRDs again. The other
 # kind-*-smoke targets run their own controller and need the release gone first.
@@ -240,7 +241,7 @@ h upgrade --install "$RELEASE" "$REPO_ROOT/charts/spawnpoint" \
   --set api.oidc.issuerURL="$ISSUER_URL" \
   --set controller.webhook.url="$RECEIVER_URL" \
   --wait --timeout "$TIMEOUT" >/dev/null
-k rollout status deployment/spawnpoint-controller deployment/spawnpoint-api --timeout="$TIMEOUT"
+k rollout status deployment/spawnpoint-controller deployment/spawnpoint-api deployment/spawnpoint-ui --timeout="$TIMEOUT"
 [ "$(k get deployment spawnpoint-api -o jsonpath='{.status.readyReplicas}')" = 2 ] || fail "api not 2/2 ready"
 k get pdb spawnpoint-api >/dev/null || fail "no PodDisruptionBudget for the api"
 for crd in gamebuilds servertemplates serverleases steamserveraccounts; do
@@ -317,6 +318,9 @@ wait_for "lease $LEASE Ready" 120 lease_ready
 wait_for "webhook lease.ready" 60 webhook_event lease.ready "$LEASE"
 expect_status 200 "$(call GET "/v1/leases/$LEASE/credentials" "$ALL_TOKEN")" "credentials"
 [ -n "$(body .rconPassword)" ] || fail "empty rconPassword"
+echo "--- status UI (hack/kind-ui-smoke.sh) while lease $LEASE is Ready"
+LEASE="$LEASE" KUBECTL="$KUBECTL" KIND_CLUSTER="$KIND_CLUSTER" GAMESERVER_NAMESPACE="$NS" RELEASE="$RELEASE" \
+  "$REPO_ROOT/hack/kind-ui-smoke.sh"
 expect_status 202 "$(call DELETE "/v1/leases/$LEASE" "$LEASES_TOKEN")" "release"
 gone() { [ "$(call GET "/v1/leases/$LEASE" "$LEASES_TOKEN")" = 404 ]; }
 wait_for "lease gone (404)" 90 gone

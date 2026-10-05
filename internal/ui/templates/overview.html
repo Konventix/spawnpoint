@@ -1,0 +1,102 @@
+{{define "content"}}{{$now := .S.Now}}
+<section class="health health-{{.S.Health.Status}}" aria-labelledby="health-title">
+  <h1 id="health-title"><span class="dot" aria-hidden="true"></span>{{.S.Health.Status.Label}}</h1>
+  <ul class="checks">
+    {{- range .S.Health.Checks}}
+    <li class="check check-{{.Status}}" data-check="{{.Name}}">
+      <span class="dot" aria-hidden="true"></span>
+      <strong>{{.Title}}</strong>
+      <span class="state">{{.Status}}</span>
+      <span class="msg">{{.Message}}</span>
+    </li>
+    {{- end}}
+  </ul>
+</section>
+
+<h2>Templates</h2>
+{{- if not .S.Templates}}
+<p class="empty">No ServerTemplate in {{.Namespace}}.</p>
+{{- else}}
+<div class="cards">
+  {{- range .S.Templates}}
+  <article class="card template{{if and (gt .BufferSize 0) (eq .Ready 0)}} card-bad{{else if or .Drift .PoolExhausted}} card-warn{{end}}">
+    <h3><a href="/servers#tpl-{{.Name}}">{{.Name}}</a></h3>
+    <div class="numbers">
+      <div class="num good"><span class="n">{{.Ready}}</span><span class="l">Ready</span></div>
+      <div class="num busy"><span class="n">{{.Allocated}}</span><span class="l">Allocated</span></div>
+      <div class="num"><span class="n">{{.Total}}</span><span class="l">Total</span></div>
+    </div>
+    <dl class="facts">
+      <dt>Buffer</dt><dd>{{.BufferSize}}</dd>
+      <dt>Active leases</dt><dd>{{.Leases}}</dd>
+      <dt>Build</dt><dd>{{if .ActiveBuild}}{{.ActiveBuild}}{{else}}<span class="tag bad">none</span>{{end}}
+        {{- if .Drift}} <span class="tag warn" title="newest Verified: {{.LatestVerified}}">drift</span>{{end}}</dd>
+      <dt>Policy</dt><dd>{{.BuildPolicy}}{{if .PromotedBuild}} → {{.PromotedBuild}}{{end}}</dd>
+      {{- if .Condition}}<dt>Ready</dt><dd><span class="tag {{if .ConditionOK}}good{{else}}warn{{end}}">{{.Condition}}</span></dd>{{end}}
+      {{- if .PoolExhausted}}<dt>Addresses</dt><dd><span class="tag bad">PoolExhausted</span></dd>{{end}}
+    </dl>
+  </article>
+  {{- end}}
+</div>
+{{- end}}
+
+<div class="tiles">
+  <section class="tile">
+    <h2><a href="/leases">Leases</a></h2>
+    <ul class="counts">
+      {{- range .S.LeasePhases}}
+      <li><a href="/leases?phase={{.Phase}}"><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span><span class="c">{{.Count}}</span></a></li>
+      {{- end}}
+    </ul>
+  </section>
+  <section class="tile">
+    <h2><a href="/servers">Servers</a></h2>
+    {{- if .S.ServerStates}}
+    <ul class="counts">
+      {{- range .S.ServerStates}}
+      <li><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span><span class="c">{{.Count}}</span></li>
+      {{- end}}
+    </ul>
+    {{- else}}<p class="empty">No GameServers.</p>{{end}}
+  </section>
+  <section class="tile">
+    <h2><a href="/builds">Builds</a></h2>
+    {{- with .S.LatestBuild}}
+    <p>Latest <strong>{{.Name}}</strong> <span class="tag {{phaseClass .Phase}}">{{.Phase}}</span>
+      {{- if .ReportedVersion}} <span class="mono">{{.ReportedVersion}}</span>{{end}}</p>
+    {{- else}}<p class="empty">No GameBuild yet.</p>{{end}}
+    {{- range .S.BuildsRunning}}
+    <p>In progress: {{.Name}} <span class="tag progress">{{.Phase}}</span></p>
+    {{- end}}
+    <ul class="plain">
+      {{- range .S.Templates}}
+      <li>{{.Name}}: {{if .ActiveBuild}}{{.ActiveBuild}}{{else}}–{{end}}{{if .Drift}} <span class="tag warn">drift</span>{{end}}</li>
+      {{- end}}
+    </ul>
+  </section>
+  <section class="tile">
+    <h2><a href="/steam">Steam pool</a></h2>
+    <ul class="counts">
+      {{- range .S.AccountPhases}}
+      <li><span class="tag {{phaseClass .Phase}}">{{.Phase}}</span><span class="c">{{.Count}}</span></li>
+      {{- end}}
+    </ul>
+  </section>
+  <section class="tile">
+    <h2>MetalLB addresses</h2>
+    <p class="big">{{.S.Addresses.Used}} <span class="of">/ {{.S.Addresses.PoolSize}}</span></p>
+    <progress value="{{.S.Addresses.Used}}" max="{{.S.Addresses.PoolSize}}">{{pct .S.Addresses.Used .S.Addresses.PoolSize}} %</progress>
+    {{- if .S.Addresses.Pending}}<p><span class="tag warn">{{.S.Addresses.Pending}} waiting for an IP</span></p>{{end}}
+    <p class="hint">Services of this namespace with an IP from the pool.</p>
+  </section>
+</div>
+
+{{- if .S.GaveUp}}
+<h2>Webhook give-ups</h2>
+<ul class="plain events">
+  {{- range .S.GaveUp}}
+  <li><time datetime="{{iso .At}}">{{ts .At}}</time> <span class="rel" data-ts="{{unix .At}}">{{rel $now .At}}</span> · {{.Kind}} <strong>{{.Name}}</strong>: {{.Message}}</li>
+  {{- end}}
+</ul>
+{{- end}}
+{{end}}

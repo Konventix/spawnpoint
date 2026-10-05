@@ -17,10 +17,12 @@ PVC, build Jobs, snapshots and game servers all live there, and every Role is bo
 | --- | --- |
 | Deployment `spawnpoint-controller` | `--role=controller`, 1 replica, leader election (Lease `f059856e.sxcs.de` in the namespace), probes on `:8081` (`/healthz`, `/readyz`), metrics on `:8080` (plain HTTP, Service `spawnpoint-controller-metrics`). `SPAWNPOINT_IMAGE` is the chart's own image reference, so the build verifier, `rcon-init` and sidecar containers it creates run the same digest. Webhook HMAC secret mounted as a file (`--webhook-secret-file`). `STEAM_API_KEY` from Secret `spawnpoint-steam` (optional, for M8). |
 | Deployment `spawnpoint-api` | `--role=api`, `api.replicas` (default 2, spread over nodes), one listener `:8080` for `/v1`, `/healthz`, `/readyz`, `/metrics`; PodDisruptionBudget (`minAvailable: 1`) when replicas > 1. |
-| Service `spawnpoint-api` | port 80 → `http`, so Konventix calls `http://spawnpoint-api.<namespace>.svc.cluster.local`. No Ingress. |
+| Service `spawnpoint-api` | port 80 → `http`: `http://spawnpoint-api.<namespace>.svc.cluster.local` inside the cluster. |
+| Ingress `spawnpoint-api` (optional) | `api.ingress.enabled`: internal face (class `nginx`, 10.97.142.200, `whitelist-source-range: 10.0.0.0/8`, cert-manager `letsencrypt-prod`), host `spawnpoint-api.cloud.sxcs.de` / `spawnpoint-api-dev.cloud.sxcs.de`, for Konventix, which cannot reach the Service. Routes **only** the path prefix `/v1` to the Service port `http`: `/metrics`, `/healthz`, `/readyz` (same port, unauthenticated) and the internal claim port never go through it (test/chart checks both). Auth unchanged (Authentik JWT). |
+| Deployment, Service, Ingress `spawnpoint-ui` (optional) | `ui.enabled`: the read-only status page ([ui.md](ui.md)), 1 replica, own Role `spawnpoint-ui` (read-only, no Secrets), Ingress on the internal face, host `spawnpoint.cloud.sxcs.de` / `spawnpoint-dev.cloud.sxcs.de`. |
 | CronJob `spawnpoint-version-watcher` | spec §6.4, the chart form of `config/version-watcher/` (`versionWatcher.enabled`). |
 | ServiceAccounts, Roles, RoleBindings | `spawnpoint-controller`, `spawnpoint-api`, `spawnpoint-version-watcher`, plus `spawnpoint-leader-election`. Namespace-scoped only (below). |
-| NetworkPolicies | `networkPolicy.enabled` (default on), ingress only: the api from the namespaces in `apiFromNamespaces` (`konventix`) and `metricsFromNamespaces` (`victoria-metrics`), the controller's metrics port from `metricsFromNamespaces`. Egress is open on purpose: the controller needs the Kubernetes API, Steam and the Konventix webhook, the api needs Authentik (JWKS); none has an address a policy could name. Kubelet probes are host traffic and not affected. |
+| NetworkPolicies | `networkPolicy.enabled` (default on), ingress only: the api from the namespaces in `apiFromNamespaces` (`konventix`) and `metricsFromNamespaces` (`victoria-metrics`), and with `api.ingress.enabled` from the internal ingress controller (`internalIngressFrom`) to the `http` port only; the ui only from `internalIngressFrom`; the controller's metrics port from `metricsFromNamespaces`. Egress is open on purpose: the controller needs the Kubernetes API, Steam and the Konventix webhook, the api needs Authentik (JWKS); none has an address a policy could name. Kubelet probes are host traffic and not affected. |
 | CRDs | GameBuild, ServerTemplate, ServerLease, SteamServerAccount when `crds.install` (below). Never the Agones or snapshot CRDs; those come with their own bundles. |
 | PVC (optional) | the golden PVC when `controller.goldenPVC.create` (kept on uninstall). |
 
@@ -95,8 +97,11 @@ backwards compatible while the other release runs an older version.
 | `controller.steamToken` | `required` | `--steam-token`: templates without `steamToken` claim a GSLT (`required`) or start without (`disabled`, LAN; `values-dev.yaml` and kind until the key is there). |
 | `api.replicas`, `api.oidc.*`, `api.service.{name,port}` | 2, required, `spawnpoint-api`/80 | |
 | `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim, M8, spec §7): `--internal-bind-address`, extra container/Service port reachable from pods in the namespace; the controller gets `--internal-api-url` for it. `false` passes `--internal-bind-address=` (off). The api then also has a ClusterRole `spawnpoint-api-<namespace>` with `tokenreviews` create, its only cluster-wide right. |
+| `api.ingress.{enabled,className,host,tlsSecretName,annotations}` | `false`, `nginx`, `spawnpoint-api.cloud.sxcs.de`, `spawnpoint-api-tls`, cert-manager `letsencrypt-prod` + `whitelist-source-range: 10.0.0.0/8` | Only `/v1` is routed. `values-dev.yaml`: on, `spawnpoint-api-dev.cloud.sxcs.de`. DNS below. |
+| `ui.{enabled,addressPoolSize,timeZone,refresh}` | `false`, 41, `Europe/Berlin`, `10s` | Status page ([ui.md](ui.md)); `values-dev.yaml` turns it on. |
+| `ui.service.{name,port}`, `ui.ingress.*` | `spawnpoint-ui`/80; ingress on, `nginx`, `spawnpoint.cloud.sxcs.de`, `spawnpoint-ui-tls`, same annotations as the api | `values-dev.yaml`: host `spawnpoint-dev.cloud.sxcs.de`. |
 | `versionWatcher.*` | enabled, `*/5 * * * *`, 730, cs2, public | |
-| `networkPolicy.*` | enabled, `[konventix]`, `[victoria-metrics]` | |
+| `networkPolicy.*` | enabled, `[konventix]`, `[victoria-metrics]`, `internalIngressFrom` = pods `app.kubernetes.io/name=rke2-ingress-nginx,app.kubernetes.io/component=controller` in `kube-system` | `internalIngressFrom` is RKE2's internal ingress-nginx (pod network, hostPort off, LoadBalancer 10.97.142.200). |
 | `monitoring.*` | off | VMServiceScrapes, VMRule (`team: spawnpoint`) and GrafanaDashboards for the cluster's VictoriaMetrics stack and grafana-operator; keys, alerts and runbooks in `docs/operations.md`. |
 | `log.level`, `log.encoder` | `info`, `json` | |
 | `*.extraArgs`, `*.extraEnv`, `*.resources`, `*.nodeSelector`, `*.tolerations`, `*.affinity` | | |
@@ -213,8 +218,14 @@ yet**, so no ExternalSecret can render there.
 
    `dependsOn` the bundle that renders the pull secret, and the Agones bundle (CRDs of Fleets and
    GameServers).
-8. Check (with the `cs2-dev` kubeconfig): `kubectl -n cs2-dev get deploy,pods,lease`, the controller
-   log shows `Starting manager` and acquires Lease `f059856e.sxcs.de`; then a GameBuild by hand.
+8. **DNS** (internal resolver, like `tmt.cloud.sxcs.de`): `spawnpoint-api-dev.cloud.sxcs.de` and
+   `spawnpoint-dev.cloud.sxcs.de` → `10.97.142.200` (the internal ingress). Without the override the
+   names do not resolve to the internal face; the certificates come via cert-manager (DNS-01) anyway.
+9. Check (with the `cs2-dev` kubeconfig): `kubectl -n cs2-dev get deploy,pods,lease`, the controller
+   log shows `Starting manager` and acquires Lease `f059856e.sxcs.de`; then a GameBuild by hand. From
+   the LAN: `https://spawnpoint-dev.cloud.sxcs.de/` shows the status page,
+   `https://spawnpoint-api-dev.cloud.sxcs.de/v1/templates` answers 401 without a token, `/metrics`
+   on that host answers 404.
 
 ## 4. Production (cs2)
 
@@ -245,6 +256,9 @@ Same as above with `values.yaml` defaults, plus:
   (`controller.steamToken: required` is the default).
 - Monitoring: `monitoring: {enabled: true}` (scrapes, alerts, the three dashboards in folder
   `Spawnpoint`); Alertmanager route for `team="spawnpoint"` in `docs/operations.md`.
+- API and status page from the LAN: `api.ingress.enabled: true` (host `spawnpoint-api.cloud.sxcs.de`)
+  and `ui.enabled: true` (host `spawnpoint.cloud.sxcs.de`); DNS overrides for both names →
+  `10.97.142.200` in the internal resolver.
 - Pin `version` exactly in production, like Konventix.
 
 ## 5. Local: kind

@@ -112,6 +112,7 @@ func main() {
 	var role, namespace string
 	flag.StringVar(&role, "role", roleController,
 		"What this process runs: "+roleController+" (the manager), "+roleAPI+" (the REST API, spec §7), "+
+			roleUI+" (read-only status page, spec §13), "+
 			roleVersionWatcher+" (one version check, spec §6.4), "+
 			controller.RoleBuildVerifier+" (RCON check in the build test pod, spec §6.3), "+
 			controller.RoleRCONInit+" (RCON password init container of a game server pod, spec §9), "+
@@ -253,6 +254,7 @@ func main() {
 	flag.DurationVar(&webhookCfg.GiveUp, "webhook-give-up", notify.DefaultGiveUp,
 		"Controller: how long after a phase transition its webhook is retried before Spawnpoint gives up "+
 			"(Warning event WebhookGaveUp, metric spawnpoint_webhook_failures_total).")
+	uiOpts := bindUIFlags(flag.CommandLine)
 	opts := zap.Options{
 		Development: true,
 		// Log lines go to stdout, which the cluster's log collector ships (spec §13).
@@ -278,6 +280,9 @@ func main() {
 	case roleAPI:
 		apiOpts.Namespace = namespace
 		os.Exit(runAPI(apiOpts))
+	case roleUI:
+		uiOpts.Config.Namespace = namespace
+		os.Exit(runUI(*uiOpts))
 	case controller.RoleBuildVerifier:
 		verifierOpts.Password = os.Getenv(verifier.PasswordEnv)
 		os.Exit(runBuildVerifier(verifierOpts, terminationLog))

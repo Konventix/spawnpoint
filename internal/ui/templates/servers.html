@@ -1,0 +1,32 @@
+{{define "content"}}{{$now := .S.Now}}
+<h1>Servers</h1>
+<p class="hint">Agones GameServers in {{.Namespace}}. The address is the MetalLB IP of the server's own Service
+  (game and RCON on 27015, CSTV on 27020), not the node IP.</p>
+{{- if not .S.ServerGroups}}
+<p class="empty">No GameServers.</p>
+{{- end}}
+{{- range .S.ServerGroups}}
+<section id="tpl-{{.Template}}">
+  <h2>{{if .Template}}{{.Template}}{{else}}Without template{{end}} <span class="count">{{len .Servers}}</span></h2>
+  <div class="table-wrap">
+  <table class="rows">
+    <thead><tr><th>Name</th><th>State</th><th>Address</th><th>Build</th><th>Lease</th><th>Labels</th><th>Age</th><th>Node</th></tr></thead>
+    <tbody>
+    {{- range .Servers}}
+    <tr>
+      <td data-label="Name" class="mono">{{.Name}}</td>
+      <td data-label="State"><span class="tag {{phaseClass .State}}">{{.State}}</span></td>
+      <td data-label="Address" class="mono">{{if .Address}}{{.Address}}{{else}}<span class="muted">waiting for IP</span>{{end}}</td>
+      <td data-label="Build" class="mono">{{.Build}}</td>
+      <td data-label="Lease" class="mono">{{if .Lease}}<a href="/leases#{{.Lease}}">{{.Lease}}</a>{{else}}–{{end}}</td>
+      <td data-label="Labels">{{range .Labels}}<span class="label">{{.Key}}={{.Value}}</span> {{else}}–{{end}}</td>
+      <td data-label="Age"><span class="rel" data-ts="{{unix .Created}}" data-mode="age" title="{{ts .Created}}">{{rel $now .Created}}</span></td>
+      <td data-label="Node" class="mono">{{.Node}}</td>
+    </tr>
+    {{- end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{- end}}
+{{end}}

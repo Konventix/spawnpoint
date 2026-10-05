@@ -10,13 +10,15 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
 - Pinned: Go toolchain in `go.mod`, tool versions in `Makefile`, Agones 1.61.0, Kubernetes 1.35
   (envtest and kind node image). Use `bin/kubebuilder` (`make kubebuilder`), not a global install.
 - Prototype manifests the design is based on: `../prototype/` (outside this repo).
-- One binary, roles via `--role` (spec §3): `controller` (default), `api` (REST facade, spec §7), plus
-  pod helpers (`rcon-init`, `sidecar`, `token-claim`, ...). Also generated, never hand-edited:
-  `internal/api/gen` and `internal/api/internalgen` (`make generate-api`) and
-  `config/rbac/api/role.yaml` (api role RBAC from the markers in `internal/api/rbac.go`, `make manifests`).
+- One binary, roles via `--role` (spec §3): `controller` (default), `api` (REST facade, spec §7), `ui`
+  (read-only status page, spec §13.1, `docs/ui.md`), plus pod helpers (`rcon-init`, `sidecar`,
+  `token-claim`, ...). Also generated, never hand-edited: `internal/api/gen` and
+  `internal/api/internalgen` (`make generate-api`), `config/rbac/api/role.yaml` and
+  `config/rbac/ui/role.yaml` (RBAC of the api and ui roles from the markers in `internal/api/rbac.go`
+  and `internal/ui/rbac.go`, `make manifests`). The ui never reads Secrets (no RBAC for them).
 - Helm chart `charts/spawnpoint/` (hand-written, `docs/deployment.md`). `charts/spawnpoint/files/crds`
   and `files/rbac` are generated: `make manifests` ends with `make chart-sync`, which copies the CRDs
-  and the generated RBAC rules into them. `files/dashboards/*.json` (Grafana) is hand-written.
+  and the generated RBAC rules (controller, api, ui) into them. `files/dashboards/*.json` (Grafana) is hand-written.
 - Observability (spec §13): `monitoring.*` in the chart (`templates/monitoring/`: VMServiceScrapes,
   VMRule with `team: spawnpoint`, GrafanaDashboards), metrics, alerts with runbooks and LogsQL in
   `docs/operations.md`. A new alert needs a `### <AlertName>` section there (test/chart checks it);
@@ -56,6 +58,8 @@ make kind-deploy   # the Helm chart into kind (local image, values-dev.yaml + ha
                    # fake issuer and webhook receiver as pods): both Deployments ready, leader Lease,
                    # probes, metrics, NetworkPolicy, build -> template -> lease through the Service.
                    # The release stays installed; run make kind-undeploy before the other kind-*-smoke
+make kind-ui-smoke # status UI of the installed release (kind-deploy runs it too): pages, summary, headers,
+                   # read-only, no Secret values on any page, NetworkPolicy (only ingress-nginx pods)
 make kind-undeploy # remove the release, the helpers and the CRDs from kind
 make kind-down
 make test-e2e      # e2e against the kind cluster

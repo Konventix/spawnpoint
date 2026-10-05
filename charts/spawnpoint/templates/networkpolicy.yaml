@@ -28,6 +28,14 @@ spec:
         - port: http
           protocol: TCP
     {{- end }}
+    {{- if and .Values.api.ingress.enabled $np.internalIngressFrom }}
+    # REST API through the internal Ingress (api.ingress, only /v1 is routed there).
+    - from:
+        {{- include "spawnpoint.internalIngressPeers" . | trim | nindent 8 }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- end }}
     {{- if .Values.api.internal.enabled }}
     # Internal endpoints (token claim) for the game server pods in this namespace.
     - from:

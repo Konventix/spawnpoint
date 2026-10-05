@@ -41,12 +41,24 @@ api:
     # provider exists (spec §19 point 4); the issuer ends with a slash like every Authentik issuer.
     issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
     audience: spawnpoint
+  # Konventix dev reaches the API through the internal ingress (only /v1). DNS:
+  # spawnpoint-api-dev.cloud.sxcs.de -> 10.97.142.200 in the internal resolver.
+  ingress:
+    enabled: true
+    host: spawnpoint-api-dev.cloud.sxcs.de
   resources:
     requests:
       cpu: 10m
       memory: 48Mi
     limits:
       memory: 192Mi
+
+# Status page for cs2-dev (docs/ui.md). DNS: spawnpoint-dev.cloud.sxcs.de -> 10.97.142.200 in the
+# internal resolver, like tmt.cloud.sxcs.de.
+ui:
+  enabled: true
+  ingress:
+    host: spawnpoint-dev.cloud.sxcs.de
 
 # Builds in cs2-dev are created by hand (kubectl apply of a GameBuild); a second watcher next to the
 # one in cs2 would download app info twice for the same result.

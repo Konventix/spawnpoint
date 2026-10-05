@@ -34,6 +34,13 @@ api:
   replicas: 2
   oidc:
     audience: spawnpoint
+  # kind has no ingress-nginx; the smoke goes through the Service.
+  ingress:
+    enabled: false
+# The status page (values-dev.yaml enables it); hack/kind-ui-smoke.sh checks it through a port-forward.
+ui:
+  ingress:
+    enabled: false
 log:
   level: debug
   encoder: console
