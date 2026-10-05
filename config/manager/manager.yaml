@@ -65,6 +65,11 @@ spec:
           - --health-probe-bind-address=:8081
         image: controller:latest
         name: manager
+        env:
+        # Image of the verifier container in build test pods (--spawnpoint-image, spec §6.3).
+        # config/manager/kustomization.yaml copies the manager image into it, so both stay equal.
+        - name: SPAWNPOINT_IMAGE
+          value: controller:latest
         ports:
         - containerPort: 8081
           name: health

@@ -85,8 +85,8 @@ kind-smoke: ## Check snapshot clone + Agones GameServer on the kind cluster.
 	KUBECTL=$(KUBECTL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-smoke.sh
 
 .PHONY: kind-build-smoke
-kind-build-smoke: manifests ## Run the controller locally against kind and build a fake GameBuild up to Verifying.
-	KUBECTL=$(KUBECTL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-build-smoke.sh
+kind-build-smoke: manifests kind ## Run the controller locally against kind and take a fake GameBuild from Pending to Verified.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-build-smoke.sh
 
 .PHONY: kind-down
 kind-down: kind ## Delete the local kind cluster.
