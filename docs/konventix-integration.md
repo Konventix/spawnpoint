@@ -111,16 +111,18 @@ Authentik setup (done, 2026-10-05):
 - `403` with type `.../insufficient-scope` means your token lacks the scope named in the
   `WWW-Authenticate` header. That is a configuration problem, do not retry.
 
-**Base URL** (in-cluster only, no ingress; make it configurable):
+**Base URL** (make it configurable). Konventix reaches Spawnpoint through the internal ingress
+(`nginx` on 10.97.142.200, only 10.0.0.0/8 allowed), with TLS:
 
 | Instance | Base URL |
 |---|---|
-| Production (namespace `cs2`, the LAN) | `http://spawnpoint-api.cs2.svc.cluster.local` |
-| Development (namespace `cs2-dev`, first rollout) | `http://spawnpoint-api.cs2-dev.svc.cluster.local` |
+| Production (namespace `cs2`, the LAN) | `https://spawnpoint-api.cloud.sxcs.de` |
+| Development (namespace `cs2-dev`) | `https://spawnpoint-api-dev.cloud.sxcs.de` |
 | Local mock (Prism) | `http://localhost:4010` |
 
-A NetworkPolicy lets only pods in namespace `konventix` reach the API. The staging instance
-(`konventix-sund-xplosion-stage`) is not allowed; tell the Spawnpoint side if it needs access.
+Only `/v1/...` is routed through the ingress; authentication is unchanged (Authentik bearer token on
+every call). The in-cluster Service (`http://spawnpoint-api.<namespace>.svc.cluster.local`) is not
+for Konventix.
 
 ## 4. The match flow
 
