@@ -18,10 +18,12 @@ make test          # manifests, generate, fmt, vet, envtest unit tests. Must pas
 make lint          # golangci-lint (lint-fix to auto-fix)
 make kind-up       # local kind cluster: Agones 1.61, snapshot controller, csi-hostpath,
                    # StorageClasses ceph-rbd/ceph-rbd-retain, VolumeSnapshotClass csi-rbd-snap,
-                   # tainted gameserver node, namespace cs2
+                   # tainted gameserver node, namespace cs2, MetalLB 0.16.1 with pool gameserver
 make kind-smoke    # golden PVC -> snapshot -> clone in an Agones GameServer
 make kind-build-smoke  # GameBuild controller (local binary, fake steamcmd, local Spawnpoint image as
                        # verifier and fake CS2 loaded into kind) -> Pending ... Verified
+make kind-template-smoke  # ServerTemplate controller: Verified build -> Fleet -> GameServer Ready via
+                          # sidecar (fake CS2) with MetalLB IP -> second build rolls the Fleet
 make kind-down
 make test-e2e      # e2e against the kind cluster
 ```
