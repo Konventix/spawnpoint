@@ -188,7 +188,10 @@ release:image:
       fi
     - docker buildx imagetools create --tag "$CI_REGISTRY_IMAGE:${CI_COMMIT_TAG#v}" "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG"
     # The digest release:chart pins, read from the release tag itself.
-    - digest="$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:${CI_COMMIT_TAG#v}" --format '{{.Manifest.Digest}}')"
+    # The "Digest:" line of the plain output; the --format template differs between buildx versions
+    # (it came back empty on the docker:29.1.4-cli runner image for v0.1.0-rc.1).
+    - digest="$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE:${CI_COMMIT_TAG#v}" | awk '/^Digest:/{print $2; exit}')"
+    - echo "image digest: ${digest:-<none>}"
     - echo "$digest" | grep -qE '^sha256:[a-f0-9]{64}$'
     - echo "IMAGE_DIGEST=$digest" | tee image.env
   artifacts:
