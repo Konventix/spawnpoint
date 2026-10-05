@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: version-watcher
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/component: version-watcher
+automountServiceAccountToken: false
+---
+# The watcher only creates GameBuilds; "get" lets clients tell AlreadyExists apart from Forbidden.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: version-watcher
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/component: version-watcher
+rules:
+  - apiGroups: ["spawnpoint.sxcs.de"]
+    resources: ["gamebuilds"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: version-watcher
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/component: version-watcher
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: version-watcher
+subjects:
+  - kind: ServiceAccount
+    name: version-watcher

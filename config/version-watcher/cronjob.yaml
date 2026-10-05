@@ -1,0 +1,101 @@
+# Version watcher (spec §6.4): every 5 minutes steamcmd prints the app info of CS2 into an emptyDir,
+# then the Spawnpoint image in role version-watcher creates GameBuild cs2-<buildid> if it is new.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: version-watcher
+  labels:
+    app.kubernetes.io/name: spawnpoint
+    app.kubernetes.io/component: version-watcher
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 240
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: spawnpoint
+            app.kubernetes.io/component: version-watcher
+        spec:
+          restartPolicy: Never
+          serviceAccountName: version-watcher
+          # Only the watcher container gets the API token (projected volume below), not steamcmd.
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: steamcmd
+              # joedwards32/cs2, same digest as the build Job (--steamcmd-image)
+              image: docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6
+              command: ["bash", "-ec"]
+              args:
+                - |
+                  bash "$STEAMCMDDIR/steamcmd.sh" +login anonymous +app_info_update 1 \
+                    +app_info_print 730 +quit > /work/app_info.txt
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {memory: 512Mi}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: watcher
+              image: controller:latest
+              command: ["/manager"]
+              args:
+                - --role=version-watcher
+                - --namespace=cs2
+                - --app-info-file=/work/app_info.txt
+                - --game=cs2
+                - --app-id=730
+                - --branch=public
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 64Mi}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                  readOnly: true
+                - name: api-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+          volumes:
+            - name: work
+              emptyDir: {}
+            - name: api-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef:
+                            fieldPath: metadata.namespace
