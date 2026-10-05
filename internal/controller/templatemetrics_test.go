@@ -59,7 +59,10 @@ var _ = Describe("Template and build metrics", func() {
 		})
 		gone.Status.ActiveBuild = "cs2-800"
 		Expect(k8sClient.Status().Update(ctx, gone)).To(Succeed())
-		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) { t.Name = "cs2-new" })
+		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
+			t.Name = "cs2-new"
+			t.Spec.BufferSize = new(int32(0))
+		})
 
 		Expect(testutil.CollectAndCompare(NewTemplateCollector(k8sClient, ns), strings.NewReader(`
 # HELP spawnpoint_allocated_servers Allocated game servers of a template (status.allocatedReplicas of its Fleet).
@@ -83,6 +86,11 @@ spawnpoint_builds{game="cs2",phase="Pending"} 0
 spawnpoint_builds{game="cs2",phase="Snapshotting"} 0
 spawnpoint_builds{game="cs2",phase="Verified"} 2
 spawnpoint_builds{game="cs2",phase="Verifying"} 0
+# HELP spawnpoint_template_buffer_size Ready servers a template asks for (spec.bufferSize); 0 means no idle servers by design.
+# TYPE spawnpoint_template_buffer_size gauge
+spawnpoint_template_buffer_size{template="cs2-competitive"} 2
+spawnpoint_template_buffer_size{template="cs2-new"} 0
+spawnpoint_template_buffer_size{template="cs2-old"} 2
 # HELP spawnpoint_ready_servers Ready game servers of a template (status.readyReplicas of its Fleet).
 # TYPE spawnpoint_ready_servers gauge
 spawnpoint_ready_servers{template="cs2-competitive"} 2

@@ -44,6 +44,8 @@ var (
 		"Ready game servers of a template (status.readyReplicas of its Fleet).", []string{metricLabelTemplate}, nil)
 	allocatedServersDesc = prometheus.NewDesc("spawnpoint_allocated_servers",
 		"Allocated game servers of a template (status.allocatedReplicas of its Fleet).", []string{metricLabelTemplate}, nil)
+	bufferSizeDesc = prometheus.NewDesc("spawnpoint_template_buffer_size",
+		"Ready servers a template asks for (spec.bufferSize); 0 means no idle servers by design.", []string{metricLabelTemplate}, nil)
 	buildInstalledDesc = prometheus.NewDesc("spawnpoint_build_installed",
 		"Steam build ID of the template's active build (status.activeBuild); 0 without an active build.",
 		[]string{metricLabelTemplate, metricLabelGame, "policy"}, nil)
@@ -118,7 +120,7 @@ type templateCollector struct {
 }
 
 // NewTemplateCollector returns the collector of spawnpoint_ready_servers,
-// spawnpoint_allocated_servers, spawnpoint_build_installed, spawnpoint_build_latest and
+// spawnpoint_allocated_servers, spawnpoint_template_buffer_size, spawnpoint_build_installed, spawnpoint_build_latest and
 // spawnpoint_builds over namespace.
 func NewTemplateCollector(reader client.Reader, namespace string) prometheus.Collector {
 	return &templateCollector{reader: reader, namespace: namespace}
@@ -131,7 +133,7 @@ func RegisterTemplateMetrics(reader client.Reader, namespace string) error {
 }
 
 func (c *templateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, buildInstalledDesc, buildLatestDesc, buildsDesc} {
+	for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, buildInstalledDesc, buildLatestDesc, buildsDesc} {
 		ch <- d
 	}
 }
@@ -173,7 +175,7 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 
 	templates := &spawnpointv1alpha1.ServerTemplateList{}
 	if err := c.reader.List(ctx, templates, client.InNamespace(c.namespace)); err != nil {
-		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, buildInstalledDesc} {
+		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, buildInstalledDesc} {
 			ch <- prometheus.NewInvalidMetric(d, err)
 		}
 		return
@@ -185,6 +187,7 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, t := range templates.Items {
 		ch <- prometheus.MustNewConstMetric(readyServersDesc, prometheus.GaugeValue, float64(t.Status.ReadyReplicas), t.Name)
 		ch <- prometheus.MustNewConstMetric(allocatedServersDesc, prometheus.GaugeValue, float64(t.Status.AllocatedReplicas), t.Name)
+		ch <- prometheus.MustNewConstMetric(bufferSizeDesc, prometheus.GaugeValue, float64(bufferSize(&t)), t.Name)
 		ch <- prometheus.MustNewConstMetric(buildInstalledDesc, prometheus.GaugeValue,
 			installedBuildID(t, buildIDs), t.Name, string(t.Spec.Game), string(t.Spec.BuildPolicy))
 	}

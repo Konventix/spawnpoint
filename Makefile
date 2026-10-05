@@ -73,8 +73,11 @@ chart-test: chart-sync kubeconform ## Lint and render the Helm chart (CI fixture
 		$(HELM) template spawnpoint $(CHART_DIR) --namespace cs2 -f "$$f" > "$(CHART_RENDER_DIR)/$$(basename "$$f")"; \
 	done
 	@# The upstream schemas have none for CustomResourceDefinition; the CRDs come from controller-gen
-	@# and envtest loads them in make test, test/chart compares them with config/crd/bases.
-	"$(KUBECONFORM)" -strict -summary -kubernetes-version $(CHART_KUBE_VERSION) -skip CustomResourceDefinition "$(CHART_RENDER_DIR)"
+	@# and envtest loads them in make test, test/chart compares them with config/crd/bases. The
+	@# monitoring objects (VictoriaMetrics operator, grafana-operator) have none either; test/chart
+	@# checks their selectors, rule expressions and dashboard JSON.
+	"$(KUBECONFORM)" -strict -summary -kubernetes-version $(CHART_KUBE_VERSION) \
+		-skip CustomResourceDefinition,VMServiceScrape,VMRule,GrafanaDashboard "$(CHART_RENDER_DIR)"
 	@# values.schema.json must reject unknown keys: a typo would otherwise render a default silently.
 	@if $(HELM) template spawnpoint $(CHART_DIR) -f $(CHART_DIR)/ci/prod-values.yaml --set api.replcias=3 >/dev/null 2>&1; then \
 		echo "values.schema.json accepted an unknown key" >&2; exit 1; fi

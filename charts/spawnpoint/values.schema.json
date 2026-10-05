@@ -192,6 +192,39 @@
         "metricsFromNamespaces": {"$ref": "#/definitions/stringList"}
       }
     },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "scrape": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "interval": {"$ref": "#/definitions/duration"}
+          }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "buildDriftFor": {"$ref": "#/definitions/duration"},
+            "noReadyServersFor": {"$ref": "#/definitions/duration"},
+            "apiErrorRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+          }
+        },
+        "dashboards": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "folder": {"type": "string", "minLength": 1},
+            "instanceSelector": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}}
+          }
+        }
+      }
+    },
     "commonLabels": {"type": "object", "additionalProperties": {"type": "string"}}
   }
 }

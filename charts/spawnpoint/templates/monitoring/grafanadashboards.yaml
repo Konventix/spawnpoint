@@ -1,0 +1,27 @@
+{{- /* One GrafanaDashboard per files/dashboards/*.json (docs/operations.md). The JSON pins the
+stack's datasource uids (VictoriaMetrics, VictoriaLogs) as defaults of its datasource variables;
+__NAMESPACE__ becomes the release namespace, the default of the namespace variable. A dashboard
+edited in the Grafana UI is drift and is reverted on the next resync. The folder is addressed by
+title, so no GrafanaFolder CR owns it. The uids are fixed: one release per Grafana installs them. */ -}}
+{{- if and .Values.monitoring.enabled .Values.monitoring.dashboards.enabled }}
+{{- $d := .Values.monitoring.dashboards }}
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: spawnpoint-{{ base $path | trimSuffix ".json" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.labels" $ | nindent 4 }}
+spec:
+  folder: {{ $d.folder | quote }}
+  allowCrossNamespaceImport: true
+  resyncPeriod: 10m
+  instanceSelector:
+    matchLabels:
+      {{- toYaml $d.instanceSelector | nindent 6 }}
+  json: |
+{{ $.Files.Get $path | replace "__NAMESPACE__" $.Release.Namespace | indent 4 }}
+{{- end }}
+{{- end }}
