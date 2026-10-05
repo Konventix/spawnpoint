@@ -91,6 +91,28 @@ cluster-scoped resources cannot be granted by a Role: the chart moves them (list
 `spawnpoint.clusterScopedResources`) into ClusterRole `spawnpoint-<role>-<release namespace>`, rendered
 only when a marker needs one (today: the api's TokenReview).
 
+### RBAC for people (Rancher)
+
+The Roles above are for Spawnpoint's ServiceAccounts. For people, the chart renders two ClusterRoles
+that the default `view`, `edit` and `admin` ClusterRoles aggregate (`rbac.aggregateToDefaultRoles`,
+default `true`), so Rancher's project roles (read-only, project member, project owner, which bind
+those defaults in the project's namespaces) cover the Spawnpoint resources in the game namespace
+(Rancher project "Gameservers"):
+
+| ClusterRole | Labels | Rules |
+| --- | --- | --- |
+| `spawnpoint-aggregate-view` | `rbac.authorization.k8s.io/aggregate-to-view: "true"` | `get`, `list`, `watch` on `servertemplates`, `serverleases`, `gamebuilds`, `steamserveraccounts` |
+| `spawnpoint-aggregate-edit` | `aggregate-to-edit`, `aggregate-to-admin` | the same plus `create`, `update`, `patch`, `delete`; no status subresources |
+
+Like the other rules they come from markers (`internal/rbac/view`, `internal/rbac/edit`, generated
+into `config/rbac/aggregate/`, copied by `make chart-sync`). Neither grants Secrets: the view role
+covers only the CRDs, and the token and credentials Secrets stay as visible as the cluster's default
+`view` role makes them (it has no Secrets). An editor can create, change and delete templates, leases,
+builds and Steam accounts (deleting a SteamServerAccount deletes its Steam account), like any other
+object in a namespace they may edit. ClusterRoles are cluster-wide like the CRDs, so they are rendered
+only together with `crds.install` by the one release that owns the CRDs; `rbac.aggregateToDefaultRoles:
+false` leaves them out there too.
+
 The kubebuilder metrics authentication (TokenReview/SubjectAccessReview) would need cluster-wide
 RBAC, so the controller serves metrics as plain HTTP like the api; the NetworkPolicy decides who
 reaches them.
@@ -137,9 +159,11 @@ them).
 | `imagePullSecrets` | `[]` | The chart's own pods (release namespace), and via `--image-pull-secrets` the pods the controller creates with the Spawnpoint image (verification pod, game server pods) in the game namespace. **The Secret must exist under the same name in both namespaces.** |
 | `images.cs2`, `images.steamcmd` | `joedwards32/cs2@sha256:f7f5…` | `--cs2-image`, `--steamcmd-image`, version watcher. Must match the embedded `entry.sh`. |
 | `crds.install` | `true` | One owner per cluster, above. |
+| `rbac.aggregateToDefaultRoles` | `true` | ClusterRoles `spawnpoint-aggregate-view`/`-edit` for the default view/edit/admin roles (Rancher), only rendered with `crds.install`; above. |
 | `controller.goldenPVC.{name,create,storageClass,size}` | `cs2-golden`, `false`, `ceph-rbd-retain`, `200Gi` | Created in the game namespace. |
 | `controller.volumeSnapshotClass`, `verifyStorageClass`, `fleetStorageClass` | `csi-rbd-snap`, `ceph-rbd`, `ceph-rbd` | |
 | `controller.metallbAddressPool`, `fleetMaxReplicas`, `leaseRetention` | `gameserver`, 40, 72h | |
+| `controller.buildRetention.{keep,grace}` | 3, 24h | `--build-retention-keep`, `--build-retention-grace`: old GameBuilds and their snapshots are deleted (spec §8, `docs/operations.md` "Build retention"); `keep: 0` turns it off. |
 | `controller.build.{nodeSelector,tolerations,resources}` | `{}`, `[]`, requests 500m/1Gi, memory limit 2Gi, no CPU limit | The build Job stays off the tainted game server node (incident 2026-10-05: node reboot during a build there); the golden PVC is Ceph RBD, attachable from any node. `--build-*` flags. kind must pass the game server toleration (its hostpath volumes live only there). |
 | `controller.verify.{nodeSelector,tolerations}` | `sxcs.de/workload: gameserver`, `[sxcs.de/workload=gameserver:NoSchedule]` | The verification test pod runs on the game server node (CS2 needs AVX). `--verify-node-selector`, `--verify-tolerations`. |
 | `controller.webhook.{url,existingSecret,secretKey,giveUp}` | `""`, `spawnpoint-webhook`, `secret`, 1h | Secret in the release namespace. Empty url disables webhooks and the secret mount. |

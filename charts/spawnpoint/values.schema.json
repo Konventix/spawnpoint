@@ -79,6 +79,13 @@
         "encoder": {"enum": ["json", "console"]}
       }
     },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aggregateToDefaultRoles": {"type": "boolean"}
+      }
+    },
     "crds": {
       "type": "object",
       "additionalProperties": false,
@@ -106,6 +113,14 @@
         "fleetMaxReplicas": {"type": "integer", "minimum": 1},
         "metallbAddressPool": {"type": "string", "minLength": 1},
         "leaseRetention": {"$ref": "#/definitions/duration"},
+        "buildRetention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keep": {"type": "integer", "minimum": 0},
+            "grace": {"$ref": "#/definitions/duration"}
+          }
+        },
         "build": {
           "type": "object",
           "additionalProperties": false,
@@ -297,7 +312,9 @@
             "enabled": {"type": "boolean"},
             "buildDriftFor": {"$ref": "#/definitions/duration"},
             "noReadyServersFor": {"$ref": "#/definitions/duration"},
-            "apiErrorRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+            "apiErrorRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "goldenPVCFullRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "goldenPVCLookback": {"$ref": "#/definitions/duration"}
           }
         },
         "dashboards": {

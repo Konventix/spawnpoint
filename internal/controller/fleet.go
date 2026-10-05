@@ -324,7 +324,7 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 								StorageClassName: new(cfg.StorageClass),
 								DataSource: &corev1.TypedLocalObjectReference{
 									APIGroup: new("snapshot.storage.k8s.io"),
-									Kind:     "VolumeSnapshot",
+									Kind:     kindVolumeSnapshot,
 									Name:     b.snapshotName,
 								},
 								Resources: corev1.VolumeResourceRequirements{

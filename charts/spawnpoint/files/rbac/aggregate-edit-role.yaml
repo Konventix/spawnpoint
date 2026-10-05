@@ -1,0 +1,21 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spawnpoint-aggregate-edit
+rules:
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds
+  - serverleases
+  - servertemplates
+  - steamserveraccounts
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch

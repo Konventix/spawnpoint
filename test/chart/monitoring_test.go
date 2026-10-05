@@ -239,6 +239,8 @@ func knownMetrics(t *testing.T) map[string]bool {
 		"container_network_receive_bytes_total", "container_network_transmit_bytes_total",
 		"kube_pod_container_info", "kube_pod_container_resource_limits", "kube_pod_container_status_restarts_total",
 		"kube_pod_status_phase",
+		// Kubelet volume stats (SpawnpointGoldenPVCFull).
+		"kubelet_volume_stats_used_bytes", "kubelet_volume_stats_capacity_bytes",
 	} {
 		known[name] = true
 	}
@@ -302,6 +304,7 @@ func TestVMRule(t *testing.T) {
 		"SpawnpointControllerDown", "SpawnpointAPIDown", "SpawnpointReconcileErrors", "SpawnpointAPIErrors",
 		"SpawnpointNoReadyServers", "SpawnpointLeaseFailed", "SpawnpointBuildDrift", "SpawnpointBuildFailed",
 		"SpawnpointSteamPoolExhausted", "SpawnpointSteamAPIErrors", "SpawnpointWebhookFailing", "SpawnpointWebhookGaveUp",
+		"SpawnpointGoldenPVCFull",
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -310,7 +313,13 @@ func TestVMRule(t *testing.T) {
 		}
 		seen[r.Alert] = true
 		checkExpr(t, r.Alert, r.Expr, known)
-		if !strings.Contains(r.Expr, `namespace="`+releaseNS+`"`) {
+		// Spawnpoint's own metrics carry the release namespace; the kubelet's volume stats the
+		// namespace of the PVC, the game namespace.
+		if strings.Contains(r.Expr, "kubelet_volume_stats_") {
+			if !strings.Contains(r.Expr, `namespace="`+gameNS+`", persistentvolumeclaim="cs2-golden"`) {
+				t.Errorf("%s does not select the golden PVC in the game namespace: %s", r.Alert, r.Expr)
+			}
+		} else if !strings.Contains(r.Expr, `namespace="`+releaseNS+`"`) {
 			t.Errorf("%s does not select the release namespace: %s", r.Alert, r.Expr)
 		}
 		if r.For != "" {
@@ -340,13 +349,18 @@ func TestVMRule(t *testing.T) {
 	}
 
 	// The thresholds come from the values.
-	rules = renderedRules(t, monitoringOn(t, "  rules: {buildDriftFor: 2h, apiErrorRatio: 0.2}\n"))
+	rules = renderedRules(t, monitoringOn(t,
+		"  rules: {buildDriftFor: 2h, apiErrorRatio: 0.2, goldenPVCFullRatio: 0.9, goldenPVCLookback: 24h}\n"))
 	for _, r := range rules {
 		if r.Alert == "SpawnpointBuildDrift" && r.For != "2h" {
 			t.Errorf("SpawnpointBuildDrift for %q, want 2h", r.For)
 		}
 		if r.Alert == "SpawnpointAPIErrors" && !strings.Contains(r.Expr, "> 0.2") {
 			t.Errorf("SpawnpointAPIErrors expr %s", r.Expr)
+		}
+		if r.Alert == "SpawnpointGoldenPVCFull" &&
+			(!strings.Contains(r.Expr, "> 0.9") || !strings.Contains(r.Expr, "[24h]")) {
+			t.Errorf("SpawnpointGoldenPVCFull expr %s", r.Expr)
 		}
 	}
 }

@@ -535,6 +535,10 @@ func TestWorkloads(t *testing.T) {
 				t.Errorf("PodDisruptionBudget rendered %v with %d api replicas", hasPDB, *api.Spec.Replicas)
 			}
 			for _, o := range objs {
+				// The aggregated roles for people bind nobody (aggregate_test.go).
+				if o.Kind == "ClusterRole" && (o.Name == "spawnpoint-aggregate-view" || o.Name == "spawnpoint-aggregate-edit") {
+					continue
+				}
 				if (o.Kind == "ClusterRole" || o.Kind == "ClusterRoleBinding") &&
 					!strings.HasPrefix(o.Name, "spawnpoint-controller-") && !strings.HasPrefix(o.Name, "spawnpoint-api-") {
 					t.Errorf("unexpected cluster-wide RBAC %s %s", o.Kind, o.Name)

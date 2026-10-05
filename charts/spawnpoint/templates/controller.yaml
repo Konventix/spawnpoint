@@ -62,6 +62,8 @@ spec:
             - --fleet-max-replicas={{ $c.fleetMaxReplicas }}
             - --metallb-address-pool={{ $c.metallbAddressPool }}
             - --lease-retention={{ $c.leaseRetention }}
+            - --build-retention-keep={{ $c.buildRetention.keep }}
+            - --build-retention-grace={{ $c.buildRetention.grace }}
             {{- with .Values.imagePullSecrets }}
             # The pods it creates run the same private image (verification pod, game servers). They
             # run in the game namespace, so these Secrets must exist there too.

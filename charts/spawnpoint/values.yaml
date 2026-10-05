@@ -52,6 +52,15 @@ log:
 crds:
   install: true
 
+# RBAC for people (docs/deployment.md "RBAC for people"): ClusterRoles spawnpoint-aggregate-view
+# (get/list/watch on the four CRDs, labelled aggregate-to-view) and spawnpoint-aggregate-edit (plus
+# create/update/patch/delete, no status; aggregate-to-edit and aggregate-to-admin). The default
+# view/edit/admin ClusterRoles, and through them Rancher's project roles (read-only, member, owner),
+# then cover the Spawnpoint resources in the game namespace. Cluster-wide like the CRDs: rendered only
+# with crds.install, i.e. by the one release that owns the CRDs.
+rbac:
+  aggregateToDefaultRoles: true
+
 controller:
   # Leader election is always on; more than one replica only adds a standby.
   replicas: 1
@@ -69,6 +78,13 @@ controller:
   fleetMaxReplicas: 40
   metallbAddressPool: gameserver
   leaseRetention: 72h
+  # Build and snapshot retention (spec §8, --build-retention-keep, --build-retention-grace). Kept per
+  # game: the newest build, the `keep` newest Verified builds, every template's active and promoted
+  # build and every build a GameServer still runs. Older Verified and all Failed builds are deleted
+  # with their VolumeSnapshot once `grace` has passed since they finished. keep 0 turns it off.
+  buildRetention:
+    keep: 3
+    grace: 24h
   build:
     # Placement of the build Job's pod (--build-node-selector, --build-tolerations). Empty: the
     # Job never lands on the tainted game server node, builds must not compete with matches.
@@ -287,6 +303,12 @@ monitoring:
     noReadyServersFor: 10m
     # Share of 5xx answers of the REST API that fires SpawnpointAPIErrors.
     apiErrorRatio: 0.05
+    # Used share of the golden PVC (kubelet_volume_stats_*, game namespace) that fires
+    # SpawnpointGoldenPVCFull. A full install reserves about 61 GB (spec §8).
+    goldenPVCFullRatio: 0.8
+    # The kubelet reports volume stats only while a pod mounts the PVC (build Jobs); the rule uses
+    # the last sample within this window, so it covers the time between builds.
+    goldenPVCLookback: 168h
   dashboards:
     enabled: true
     # Grafana folder by title (the operator finds or creates it).
