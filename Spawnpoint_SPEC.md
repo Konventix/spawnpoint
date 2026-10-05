@@ -447,6 +447,8 @@ Alle Images werden beim Start geprüft: gesetzt und nicht `:latest`.
 
 Weitere Rollen des Spawnpoint-Binaries für den Test-Pod: `--role=build-verifier` (`--rcon-address`, Default `127.0.0.1:27015`; `--rcon-timeout`; `--termination-log`, Default `/dev/termination-log`; Passwort aus `SPAWNPOINT_RCON_PASSWORD`) und `--role=fake-cs2` (`--rcon-listen`, `--install-dir`, `--app-id`): ein minimaler RCON-Server, der die Build-ID aus `steamapps/appmanifest_<appId>.acf` im Klon liest und auf `version` mit `Exe version 1.0.0.<buildid>` antwortet. Damit prüft `make kind-build-smoke` den ganzen Weg `Pending` → `Verified` auf kind, inklusive Klon des richtigen Snapshots.
 
+* Hinweis zur Verifikation: CS2 kennt kein `version` mehr („Unknown command 'version'!“, echter Lauf 05.10.2026); der Verifier fällt dann auf `status` zurück und liest die Zeile `version : 1.41.x.x/…`.
+
 ### 6.4 Versionswächter
 
 * CronJob `spawnpoint-version-watcher` alle 5 Minuten (`concurrencyPolicy: Forbid`), Teil des Helm-Charts (`versionWatcher.enabled`, in `cs2-dev` aus); `config/version-watcher/` bleibt als Kustomize-Variante.
@@ -773,7 +775,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |M1|Manuell: Fleet mit generic ephemeral volume aus VolumeSnapshot|Bestätigter Klon-Mechanismus, gemessene Klon-Dauer. **Erledigt im Prototyp** (`../prototype/`), ca. 25 s bis `Ready`|
 |M2|Manuell: Update durchspielen (Job, Snapshot, Fleet patchen)|Verhalten von `RollingUpdate` bei `Allocated`-Servern bestätigt. **Erledigt 05.10.2026:** Vollinstallation 520 s, Snapshot 3 s, Fleet-Patch bis neuer Server `Ready` rund 40 s. Der `Allocated`-Server blieb auf dem alten Snapshot, der `Ready`-Server wurde sofort ersetzt. Delta-Update anonym nicht möglich (Abschnitt 8)|
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
-|M4|Verifikation per Test-Pod (RCON `version`)|`Verified`/`Failed` zuverlässig|
+|M4|Verifikation per Test-Pod (RCON `version`, bei CS2 `status`)|`Verified`/`Failed` zuverlässig|
 |M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build. Vorgezogen aus M9 als PoC: Sidecar (SDK, RCON-`status`, `Ready`), RCON-Passwort per initContainer, Service pro GameServer (Abschnitte 6.2, 9). `make kind-template-smoke` prüft Fleet, `Ready` per Sidecar, MetalLB-IP und Rollout auf einen neuen Build|
 |M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar. `make kind-lease-smoke` prüft echte `GameServerAllocation`, Endpoint (MetalLB-IP), RCON-Login mit dem Credentials-Secret, Renew, Release, Ablauf und Aufbewahrung|
 |M7|API-Fassade, Auth, Webhooks, SSE|Lease über REST anfordern. `make kind-api-smoke` prüft Controller und Rolle `api` lokal gegen kind mit Fake-Issuer und Webhook-Empfänger (Signaturprüfung, erste Zustellung scheitert absichtlich): `build.verified` → Template → `POST /v1/leases` → Webhook `lease.ready` → Credentials → Renew → Liste → `DELETE` → `lease.released`, dieselben Event-IDs im SSE-Stream|
