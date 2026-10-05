@@ -1,0 +1,15 @@
+{{- /* The generated CRDs (config/crd/bases, copied by make chart-sync). Templates instead of crds/
+so upgrades apply schema changes; kept on uninstall so the CRs (leases, builds) survive. The files
+are inserted as text (no fromYaml/toYaml round trip that could reformat the schema); only the keep
+annotation and the labels are added under metadata. */ -}}
+{{- if .Values.crds.install }}
+{{- $labels := include "spawnpoint.labels" . | indent 4 }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path }}
+{{- if not (contains "\nmetadata:\n  annotations:\n" $crd) }}
+{{- fail (printf "%s: unexpected metadata layout, adjust templates/crds.yaml" $path) }}
+{{- end }}
+---
+{{ $crd | trimPrefix "---\n" | replace "\nmetadata:\n  annotations:\n" (printf "\nmetadata:\n  labels:\n%s\n  annotations:\n    helm.sh/resource-policy: keep\n" $labels) | trim }}
+{{- end }}
+{{- end }}

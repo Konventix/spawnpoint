@@ -1,0 +1,160 @@
+# Defaults for the production release in namespace cs2 (spec §19 "Deployment-Ort"). The release
+# namespace is the Spawnpoint namespace: CRs, golden PVC, build Jobs, snapshots and game servers all
+# live there, and every Role is bound there (no cluster-wide RBAC). values-dev.yaml is the example
+# for cs2-dev; docs/deployment.md has the HelmOp.
+
+# The one Spawnpoint image. Controller, api and version watcher run it, and the controller passes the
+# same reference on (SPAWNPOINT_IMAGE) to the build verifier, rcon-init and sidecar containers it
+# creates, so every role runs the same digest.
+image:
+  repository: registry.sxcs.de/spawnpoint/spawnpoint
+  # Empty: the chart's appVersion, which the release pipeline sets to the release (X.Y.Z).
+  tag: ""
+  # sha256:... appended as repository:tag@digest. The release pipeline fills it in the packaged chart.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Pull secrets of the chart's own pods (the registry is private). The pods the controller creates
+# (build verifier, game servers) are not covered, see docs/deployment.md.
+imagePullSecrets: []
+
+# Third-party images, pinned by digest (spec §9). cs2 is the game server image of the fleets and the
+# verification pod (--cs2-image); steamcmd runs the build Job (--steamcmd-image) and the version
+# watcher's app_info step. The embedded entry.sh must match the cs2 image.
+images:
+  cs2: docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6
+  steamcmd: docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6
+
+# Logging of all roles (controller-runtime zap flags).
+log:
+  # debug, info or error (--zap-log-level)
+  level: info
+  # json or console (--zap-encoder)
+  encoder: json
+
+# The CRDs (GameBuild, ServerTemplate, ServerLease, SteamServerAccount) are rendered as templates,
+# not from crds/, so helm upgrade (and Fleet's HelmOp) applies schema changes. They are cluster-wide
+# and kept on uninstall (helm.sh/resource-policy: keep). Exactly one release in the cluster may own
+# them: install them from that release only and set false in every other (docs/deployment.md).
+crds:
+  install: true
+
+controller:
+  # Leader election is always on; more than one replica only adds a standby.
+  replicas: 1
+  # Namespace-specific settings (spec §6, §8).
+  goldenPVC:
+    name: cs2-golden
+    # Create the golden PVC with the chart (kept on uninstall). Leave false when it exists already:
+    # Helm cannot adopt it without takeOwnership.
+    create: false
+    storageClass: ceph-rbd-retain
+    size: 200Gi
+  volumeSnapshotClass: csi-rbd-snap
+  verifyStorageClass: ceph-rbd
+  fleetStorageClass: ceph-rbd
+  fleetMaxReplicas: 40
+  metallbAddressPool: gameserver
+  leaseRetention: 72h
+  build:
+    # Node selector of the build pod (--build-node-selector).
+    nodeSelector: {}
+    # Tolerations of the build pod, key[=value][:Effect] (--build-tolerations).
+    tolerations:
+      - sxcs.de/workload=gameserver:NoSchedule
+  # Webhook delivery to Konventix (spec §7). Empty url disables webhooks.
+  webhook:
+    url: ""
+    # Existing Secret with the HMAC secret, mounted as a file (--webhook-secret-file).
+    existingSecret: spawnpoint-webhook
+    secretKey: secret
+    giveUp: 1h
+  # Steam Web API key for the SteamServerAccount controller (M8, spec §6.5). The Secret comes from
+  # the ExternalSecret spawnpoint-steam in fleet-workloads; only the controller reads it (spec §12).
+  # optional: the pod starts without it (cs2-dev, kind).
+  steam:
+    existingSecret: spawnpoint-steam
+    secretKey: STEAM_API_KEY
+    optional: true
+  # Further flags, e.g. --verify-cpu=4. kind uses this for the fake game server flags.
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+api:
+  replicas: 2
+  # OIDC (Authentik) of the REST API (spec §7), both required.
+  oidc:
+    issuerURL: ""
+    audience: ""
+  service:
+    # Konventix calls http://spawnpoint-api.<namespace>.svc.cluster.local (spec §7).
+    name: spawnpoint-api
+    port: 80
+  # Minimum available api pods during voluntary disruptions (only rendered with replicas > 1).
+  pdb:
+    minAvailable: 1
+  # Internal endpoints for game server pods (token claim, M8). Off until the api serves them; the
+  # flag that sets the listener belongs in extraArgs. Opens the port from pods in the release
+  # namespace and adds it to the Service.
+  internal:
+    enabled: false
+    port: 8081
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+# Version watcher CronJob (spec §6.4): creates GameBuild cs2-<buildid> for a new Steam build.
+versionWatcher:
+  enabled: true
+  schedule: "*/5 * * * *"
+  appID: 730
+  game: cs2
+  branch: public
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 64Mi
+  steamcmdResources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# Pod-level NetworkPolicies (spec §12). Ingress only: the API from Konventix, metrics from the
+# monitoring namespace. Egress stays open on purpose: the controller talks to the Kubernetes API,
+# Steam, Konventix (webhooks) and the api to Authentik (JWKS); none of those has a stable address
+# a policy could name.
+networkPolicy:
+  enabled: true
+  # Namespaces (kubernetes.io/metadata.name) that may call the REST API.
+  apiFromNamespaces:
+    - konventix
+  # Namespaces that may scrape /metrics of the controller and the api. The api serves /metrics on
+  # its API port, so these namespaces reach that port (requests to /v1 still need a token).
+  metricsFromNamespaces:
+    - victoria-metrics
+
+# Labels added to every object.
+commonLabels: {}

@@ -1,4 +1,5 @@
-# Version watcher CronJob (spec §6.4). Standalone, not part of config/default: it runs in the game
+# Version watcher CronJob (spec §6.4), the kustomize variant; the Helm chart renders the same
+# CronJob (charts/spawnpoint, versionWatcher.enabled). Standalone, not part of config/default: it runs in the game
 # server namespace (cs2), where the GameBuilds live, while the manager has its own namespace.
 # Set the Spawnpoint image like for the manager: kustomize edit set image controller=<img>.
 apiVersion: kustomize.config.k8s.io/v1beta1

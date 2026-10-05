@@ -1,0 +1,11 @@
+apiVersion: v2
+name: spawnpoint
+description: Spawnpoint leases CS2 game servers on Agones (controller, REST API, version watcher).
+type: application
+# The release pipeline sets version and appVersion to the tag (vX.Y.Z -> X.Y.Z) when it packages the
+# chart, and the image tag defaults to appVersion. 0.0.0-dev only ever appears in local renders.
+version: 0.0.0-dev
+appVersion: 0.0.0-dev
+home: https://gitlab.sxcs.de/Spawnpoint/Spawnpoint
+sources:
+  - https://gitlab.sxcs.de/Spawnpoint/Spawnpoint

@@ -1,0 +1,20 @@
+# Render fixture for CI (make chart-test): production-like values for cs2 with every optional part
+# switched on. Not a deployment file; the HelmOp in fleet-workloads carries the real values.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+imagePullSecrets:
+  - name: spawnpoint-registry-pull
+controller:
+  goldenPVC:
+    create: true
+  build:
+    nodeSelector:
+      sxcs.de/workload: gameserver
+  webhook:
+    url: http://konventix.konventix.svc.cluster.local/webhooks/spawnpoint
+api:
+  oidc:
+    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    audience: spawnpoint
+  internal:
+    enabled: true

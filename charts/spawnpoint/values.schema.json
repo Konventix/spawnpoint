@@ -1,0 +1,195 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Spawnpoint chart values",
+  "description": "Unknown keys are rejected, so a typo fails the render instead of silently keeping a default.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"type": "object"},
+        "limits": {"type": "object"}
+      }
+    },
+    "stringList": {"type": "array", "items": {"type": "string"}},
+    "duration": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$|^0$"},
+    "pinnedImage": {
+      "type": "string",
+      "description": "Pinned by digest or tag, never latest (spec §9).",
+      "pattern": "^[^:@]+(:[^:@]+)?(@sha256:[a-f0-9]{64})?$",
+      "not": {"pattern": ":latest(@|$)"}
+    },
+    "podPlacement": {
+      "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+      "tolerations": {"type": "array"},
+      "affinity": {"type": "object"},
+      "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
+    }
+  },
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "not": {"const": "latest"}},
+        "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cs2", "steamcmd"],
+      "properties": {
+        "cs2": {"$ref": "#/definitions/pinnedImage"},
+        "steamcmd": {"$ref": "#/definitions/pinnedImage"}
+      }
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {"enum": ["debug", "info", "error"]},
+        "encoder": {"enum": ["json", "console"]}
+      }
+    },
+    "crds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"install": {"type": "boolean"}}
+    },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 0},
+        "goldenPVC": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "create": {"type": "boolean"},
+            "storageClass": {"type": "string"},
+            "size": {"type": "string"}
+          }
+        },
+        "volumeSnapshotClass": {"type": "string", "minLength": 1},
+        "verifyStorageClass": {"type": "string", "minLength": 1},
+        "fleetStorageClass": {"type": "string", "minLength": 1},
+        "fleetMaxReplicas": {"type": "integer", "minimum": 1},
+        "metallbAddressPool": {"type": "string", "minLength": 1},
+        "leaseRetention": {"$ref": "#/definitions/duration"},
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+            "tolerations": {"$ref": "#/definitions/stringList"}
+          }
+        },
+        "webhook": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string"},
+            "existingSecret": {"type": "string"},
+            "secretKey": {"type": "string", "minLength": 1},
+            "giveUp": {"$ref": "#/definitions/duration"}
+          }
+        },
+        "steam": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": {"type": "string", "minLength": 1},
+            "secretKey": {"type": "string", "minLength": 1},
+            "optional": {"type": "boolean"}
+          }
+        },
+        "extraArgs": {"$ref": "#/definitions/stringList"},
+        "extraEnv": {"type": "array"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "nodeSelector": {"$ref": "#/definitions/podPlacement/nodeSelector"},
+        "tolerations": {"$ref": "#/definitions/podPlacement/tolerations"},
+        "affinity": {"$ref": "#/definitions/podPlacement/affinity"},
+        "podAnnotations": {"$ref": "#/definitions/podPlacement/podAnnotations"}
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 0},
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuerURL": {"type": "string"},
+            "audience": {"type": "string"}
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+          }
+        },
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"minAvailable": {"type": ["integer", "string"]}}
+        },
+        "internal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535, "not": {"const": 8080}}
+          }
+        },
+        "extraArgs": {"$ref": "#/definitions/stringList"},
+        "extraEnv": {"type": "array"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "nodeSelector": {"$ref": "#/definitions/podPlacement/nodeSelector"},
+        "tolerations": {"$ref": "#/definitions/podPlacement/tolerations"},
+        "affinity": {"$ref": "#/definitions/podPlacement/affinity"},
+        "podAnnotations": {"$ref": "#/definitions/podPlacement/podAnnotations"}
+      }
+    },
+    "versionWatcher": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "schedule": {"type": "string"},
+        "appID": {"type": "integer"},
+        "game": {"type": "string"},
+        "branch": {"type": "string"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "steamcmdResources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "apiFromNamespaces": {"$ref": "#/definitions/stringList"},
+        "metricsFromNamespaces": {"$ref": "#/definitions/stringList"}
+      }
+    },
+    "commonLabels": {"type": "object", "additionalProperties": {"type": "string"}}
+  }
+}

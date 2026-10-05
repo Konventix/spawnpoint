@@ -19,7 +19,8 @@ limitations under the License.
 //
 //	apismoke fake-issuer --listen 127.0.0.1:9100
 //	    A fake OIDC issuer (discovery, JWKS, and /token?scope=...&ttl=... minting tokens without
-//	    any client authentication). Its issuer URL is http://<listen>.
+//	    any client authentication). Its issuer URL is http://<listen>, or --issuer-url when it runs
+//	    behind a Service (hack/kind-deploy.sh).
 //	apismoke webhook-receiver --listen 127.0.0.1:9101 --secret-file s --out events.jsonl [--fail-first 1]
 //	    A webhook endpoint like Konventix: it verifies X-Spawnpoint-Signature over the raw body
 //	    (401 if wrong), answers the first --fail-first requests with 503, and appends every
@@ -51,6 +52,7 @@ func main() {
 	secretFile := fs.String("secret-file", "", "webhook-receiver: file with the HMAC secret")
 	out := fs.String("out", "", "webhook-receiver: file to append accepted events to")
 	failFirst := fs.Int("fail-first", 0, "webhook-receiver: answer the first N requests with 503")
+	issuerURL := fs.String("issuer-url", "", "fake-issuer: issuer URL (default http://<listen>)")
 	_ = fs.Parse(os.Args[2:])
 
 	var handler http.Handler
@@ -61,6 +63,9 @@ func main() {
 			log.Fatal(err)
 		}
 		iss.URL = "http://" + *listen
+		if *issuerURL != "" {
+			iss.URL = *issuerURL
+		}
 		handler = iss.Handler()
 	case "webhook-receiver":
 		secret, err := os.ReadFile(*secretFile)

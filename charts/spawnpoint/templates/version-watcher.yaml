@@ -1,0 +1,148 @@
+{{- /* Version watcher (spec §6.4), the chart form of config/version-watcher/: every 5 minutes
+steamcmd prints the app info into an emptyDir, then the Spawnpoint image in role version-watcher
+creates GameBuild <game>-<buildid> if it is new. */ -}}
+{{- with .Values.versionWatcher }}
+{{- if .enabled }}
+{{- $labels := include "spawnpoint.componentLabels" (dict "root" $ "component" "version-watcher") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spawnpoint-version-watcher
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+automountServiceAccountToken: false
+{{- with $.Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+# The watcher only creates GameBuilds; "get" lets clients tell AlreadyExists apart from Forbidden.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spawnpoint-version-watcher
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [spawnpoint.sxcs.de]
+    resources: [gamebuilds]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spawnpoint-version-watcher
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spawnpoint-version-watcher
+subjects:
+  - kind: ServiceAccount
+    name: spawnpoint-version-watcher
+    namespace: {{ $.Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: spawnpoint-version-watcher
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  schedule: {{ .schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 240
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            {{- $labels | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: spawnpoint-version-watcher
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Only the watcher container gets the API token (projected volume below), not steamcmd.
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: steamcmd
+              image: {{ $.Values.images.steamcmd }}
+              command: ["bash", "-ec"]
+              args:
+                - |
+                  bash "$STEAMCMDDIR/steamcmd.sh" +login anonymous +app_info_update 1 \
+                    +app_info_print {{ int .appID }} +quit > /work/app_info.txt
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                {{- toYaml .steamcmdResources | nindent 16 }}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: watcher
+              image: {{ include "spawnpoint.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              command: ["/manager"]
+              args:
+                - --role=version-watcher
+                - --namespace={{ $.Release.Namespace }}
+                - --app-info-file=/work/app_info.txt
+                - --game={{ .game }}
+                - --app-id={{ int .appID }}
+                - --branch={{ .branch }}
+                {{- include "spawnpoint.logArgs" $ | nindent 16 }}
+              securityContext:
+                {{- include "spawnpoint.containerSecurityContext" $ | nindent 16 }}
+              resources:
+                {{- toYaml .resources | nindent 16 }}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                  readOnly: true
+                - name: api-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+          volumes:
+            - name: work
+              emptyDir: {}
+            - name: api-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef:
+                            fieldPath: metadata.namespace
+{{- end }}
+{{- end }}

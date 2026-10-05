@@ -1,0 +1,182 @@
+{{- $c := .Values.controller }}
+{{- $image := include "spawnpoint.image" . }}
+{{- $selector := include "spawnpoint.selectorLabels" (dict "root" . "component" "controller") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spawnpoint-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  # Leader election hands over through the Lease; no surge needed.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spawnpoint.componentLabels" (dict "root" . "component" "controller") | nindent 8 }}
+      annotations:
+        kubectl.kubernetes.io/default-container: controller
+        {{- with $c.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: spawnpoint-controller
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "spawnpoint.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: controller
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/manager"]
+          args:
+            - --role=controller
+            - --namespace={{ .Release.Namespace }}
+            - --leader-elect=true
+            - --health-probe-bind-address=:8081
+            # Plain HTTP metrics: the authenticated variant needs TokenReview/SubjectAccessReview
+            # (cluster-wide RBAC). The NetworkPolicy limits who reaches the port, as for the api.
+            - --metrics-bind-address=:8080
+            - --metrics-secure=false
+            - --golden-pvc={{ $c.goldenPVC.name }}
+            - --volume-snapshot-class={{ $c.volumeSnapshotClass }}
+            - --steamcmd-image={{ .Values.images.steamcmd }}
+            - --cs2-image={{ .Values.images.cs2 }}
+            - --verify-storage-class={{ $c.verifyStorageClass }}
+            - --fleet-storage-class={{ $c.fleetStorageClass }}
+            - --fleet-max-replicas={{ $c.fleetMaxReplicas }}
+            - --metallb-address-pool={{ $c.metallbAddressPool }}
+            - --lease-retention={{ $c.leaseRetention }}
+            {{- with $c.build.nodeSelector }}
+            {{- $pairs := list }}
+            {{- range $k, $v := . }}{{ $pairs = append $pairs (printf "%s=%s" $k $v) }}{{ end }}
+            - --build-node-selector={{ join "," $pairs }}
+            {{- end }}
+            - --build-tolerations={{ join "," $c.build.tolerations }}
+            {{- if $c.webhook.url }}
+            - --webhook-url={{ $c.webhook.url }}
+            - --webhook-secret-file=/etc/spawnpoint/webhook/{{ $c.webhook.secretKey }}
+            - --webhook-give-up={{ $c.webhook.giveUp }}
+            {{- end }}
+            {{- include "spawnpoint.logArgs" . | nindent 12 }}
+            {{- range $c.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            # The verifier, rcon-init and sidecar containers the controller creates run this
+            # same image (--spawnpoint-image defaults to $SPAWNPOINT_IMAGE).
+            - name: SPAWNPOINT_IMAGE
+              value: {{ $image | quote }}
+            {{- with $c.steam }}
+            - name: STEAM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .secretKey }}
+                  optional: {{ .optional }}
+            {{- end }}
+            {{- with $c.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            {{- include "spawnpoint.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          {{- if $c.webhook.url }}
+          volumeMounts:
+            - name: webhook-secret
+              mountPath: /etc/spawnpoint/webhook
+              readOnly: true
+          {{- end }}
+      {{- if $c.webhook.url }}
+      volumes:
+        - name: webhook-secret
+          secret:
+            secretName: {{ required "controller.webhook.existingSecret is required with a webhook url" $c.webhook.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ $c.webhook.secretKey }}
+                path: {{ $c.webhook.secretKey }}
+      {{- end }}
+      {{- with $c.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# Scrape target for the controller's metrics (controller-runtime and spawnpoint_*).
+apiVersion: v1
+kind: Service
+metadata:
+  name: spawnpoint-controller-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" . "component" "controller") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+{{- with $c.goldenPVC }}
+{{- if .create }}
+---
+# The golden PVC with the game files (spec §8). Only the build Job writes it. Kept on uninstall.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "spawnpoint.componentLabels" (dict "root" $ "component" "controller") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .storageClass }}
+  resources:
+    requests:
+      storage: {{ .size }}
+{{- end }}
+{{- end }}

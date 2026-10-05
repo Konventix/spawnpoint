@@ -48,6 +48,45 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="{./api/...,./cmd/...,./internal/controller/...}" output:crd:artifacts:config=config/crd/bases
 	# The api role has its own RBAC markers (internal/api/rbac.go) and its own Role (spec §7).
 	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-api paths="./internal/api/..." output:rbac:artifacts:config=config/rbac/api
+	@$(MAKE) --no-print-directory chart-sync
+
+# The Helm chart carries copies of the generated CRDs and RBAC rules (charts/spawnpoint/files/), so
+# it can never drift from the markers: make manifests refreshes them and CI fails on a diff. The
+# chart turns the controller's generated ClusterRole rules into a Role in the release namespace.
+CHART_DIR ?= charts/spawnpoint
+.PHONY: chart-sync
+chart-sync: ## Copy the generated CRDs and RBAC rules into the Helm chart (part of make manifests).
+	rm -rf $(CHART_DIR)/files/crds && mkdir -p $(CHART_DIR)/files/crds $(CHART_DIR)/files/rbac
+	cp config/crd/bases/*.yaml $(CHART_DIR)/files/crds/
+	cp config/rbac/role.yaml $(CHART_DIR)/files/rbac/controller-role.yaml
+	cp config/rbac/api/role.yaml $(CHART_DIR)/files/rbac/api-role.yaml
+
+# Kubernetes version of the RKE2 cluster, for kubeconform's schemas.
+CHART_KUBE_VERSION ?= 1.35.0
+CHART_RENDER_DIR ?= $(LOCALBIN)/chart-render
+.PHONY: chart-test
+chart-test: chart-sync kubeconform ## Lint and render the Helm chart (CI fixture and dev values), validate with kubeconform, run test/chart.
+	@rm -rf "$(CHART_RENDER_DIR)" && mkdir -p "$(CHART_RENDER_DIR)"
+	@set -e; for f in $(CHART_DIR)/ci/prod-values.yaml $(CHART_DIR)/values-dev.yaml; do \
+		echo "--- $$f"; \
+		$(HELM) lint --strict $(CHART_DIR) -f "$$f"; \
+		$(HELM) template spawnpoint $(CHART_DIR) --namespace cs2 -f "$$f" > "$(CHART_RENDER_DIR)/$$(basename "$$f")"; \
+	done
+	@# The upstream schemas have none for CustomResourceDefinition; the CRDs come from controller-gen
+	@# and envtest loads them in make test, test/chart compares them with config/crd/bases.
+	"$(KUBECONFORM)" -strict -summary -kubernetes-version $(CHART_KUBE_VERSION) -skip CustomResourceDefinition "$(CHART_RENDER_DIR)"
+	@# values.schema.json must reject unknown keys: a typo would otherwise render a default silently.
+	@if $(HELM) template spawnpoint $(CHART_DIR) -f $(CHART_DIR)/ci/prod-values.yaml --set api.replcias=3 >/dev/null 2>&1; then \
+		echo "values.schema.json accepted an unknown key" >&2; exit 1; fi
+	CHART_TEST_REQUIRED=1 HELM=$(HELM) go test -count=1 ./test/chart/
+
+.PHONY: kind-deploy
+kind-deploy: manifests kind ## Install the Helm chart into kind (local image, fake OIDC issuer and webhook receiver in the cluster), then smoke it through the in-cluster Service.
+	KIND=$(KIND) KUBECTL=$(KUBECTL) HELM=$(HELM) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-deploy.sh
+
+.PHONY: kind-undeploy
+kind-undeploy: ## Uninstall the Helm release and the dev helpers of make kind-deploy from kind (CRDs stay).
+	KUBECTL=$(KUBECTL) HELM=$(HELM) KIND_CLUSTER=$(KIND_CLUSTER) KIND_KUBECONFIG=$(KIND_KUBECONFIG) ./hack/kind-deploy.sh undeploy
 
 .PHONY: generate
 generate: controller-gen generate-api ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
@@ -220,6 +259,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 OAPI_CODEGEN ?= $(LOCALBIN)/oapi-codegen
+KUBECONFORM ?= $(LOCALBIN)/kubeconform
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
@@ -238,6 +278,7 @@ GOLANGCI_LINT_VERSION ?= v2.13.1
 OAPI_CODEGEN_VERSION ?= v2.8.0
 KIND_VERSION ?= v0.33.0
 KUBEBUILDER_VERSION ?= v4.16.0
+KUBECONFORM_VERSION ?= v0.7.0
 
 .PHONY: kubebuilder
 kubebuilder: $(KUBEBUILDER) ## Download the kubebuilder CLI locally if necessary.
@@ -281,6 +322,11 @@ $(ENVTEST): $(LOCALBIN)
 oapi-codegen: $(OAPI_CODEGEN) ## Download oapi-codegen locally if necessary.
 $(OAPI_CODEGEN): $(LOCALBIN)
 	$(call go-install-tool,$(OAPI_CODEGEN),github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen,$(OAPI_CODEGEN_VERSION))
+
+.PHONY: kubeconform
+kubeconform: $(KUBECONFORM) ## Download kubeconform locally if necessary.
+$(KUBECONFORM): $(LOCALBIN)
+	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform,$(KUBECONFORM_VERSION))
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
