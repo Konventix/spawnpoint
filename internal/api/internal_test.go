@@ -302,7 +302,7 @@ func TestInternalProblemTypesMatchTheContract(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?:\.\.\./|problems/)([a-z][a-z-]+)`).FindAllStringSubmatch(string(data), -1) {
 		inContract[m[1]] = true
 	}
-	ours := map[string]bool{ptGameServerMismatch.name: true, ptTokenPoolExhausted.name: true}
+	ours := map[string]bool{ptGameServerMismatch.name: true, ptTokenPoolExhausted.name: true, ptRCONPasswordConflict.name: true}
 	if len(inContract) != len(ours) {
 		t.Fatalf("contract problem types %v, implemented %v", inContract, ours)
 	}

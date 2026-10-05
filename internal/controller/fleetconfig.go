@@ -39,7 +39,8 @@ const (
 	// DefaultServiceIPTimeout is how long a Service may wait for an IP before the template reports
 	// PoolExhausted.
 	DefaultServiceIPTimeout = time.Minute
-	// DefaultInternalAPIURL is the internal endpoint of the api role (spec §7) that token-claim calls.
+	// DefaultInternalAPIURL is the internal endpoint of the api role (spec §7) that token-claim and
+	// the sidecar call.
 	// The api runs in the release namespace (spawnpoint), not in the game namespace of the pods.
 	DefaultInternalAPIURL = "http://spawnpoint-api.spawnpoint.svc.cluster.local:8082"
 )
@@ -66,7 +67,7 @@ type FleetConfig struct {
 	// SteamToken is the steamToken policy of templates without their own (flag --steam-token).
 	// Empty means required.
 	SteamToken spawnpointv1alpha1.SteamTokenPolicy
-	// InternalAPIURL is the base URL of the internal API that token-claim calls.
+	// InternalAPIURL is the base URL of the internal API that token-claim and the sidecar call.
 	InternalAPIURL string
 	// ImagePullSecrets of the game server pods (Spawnpoint image in rcon-init, sidecar, token-claim).
 	ImagePullSecrets []corev1.LocalObjectReference

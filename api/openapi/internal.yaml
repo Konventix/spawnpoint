@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spawnpoint internal API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Cluster-internal endpoints of the Spawnpoint API role, called by pods in the game server
     namespace (`cs2`). Not exposed via the ingress; a NetworkPolicy only admits traffic from the
@@ -22,9 +22,10 @@ info:
 
     ## Secrets
 
-    The response contains a Game Server Login Token (GSLT). It is a secret: responses carry
-    `Cache-Control: no-store`, and neither the API nor its middleware logs the response body of
-    this endpoint. GSLTs never appear in logs, status fields or events.
+    The claim response contains a Game Server Login Token (GSLT), the RCON password request carries
+    the server's RCON password. Both are secrets: responses carry `Cache-Control: no-store`, and
+    neither the API nor its middleware logs request or response bodies of these endpoints. GSLTs
+    and RCON passwords never appear in logs, status fields, events or annotations.
   contact:
     name: SXLAN
 servers:
@@ -32,6 +33,8 @@ servers:
 tags:
   - name: tokens
     description: Steam game server login tokens for game server pods.
+  - name: rcon
+    description: RCON passwords of the game servers.
 security:
   - serviceAccountToken: []
 
@@ -84,6 +87,57 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /internal/v1/rcon-password:
+    post:
+      tags: [rcon]
+      operationId: storeRconPassword
+      summary: Store the RCON password of the calling game server
+      description: |
+        Stores the RCON password of the calling game server in the Secret `<gameServer>-rcon` in the
+        game server namespace (immutable, key `rconPassword`, controller OwnerReference on the
+        GameServer, so it is garbage-collected with it). The lease controller copies it from there
+        into the credentials Secret of a lease. Called by the `sidecar` container once the server
+        answers RCON, before it marks the GameServer `Ready`. Authentication and the game server
+        check are the same as for the token claim (`403` if `gameServer` differs from the pod the
+        token is bound to).
+
+        Idempotent per game server: storing the same password again (sidecar retries and
+        restarts) answers `200`. A game server never changes its password, so a different password
+        for an existing Secret is rejected with `409` (`rcon-password-conflict`), as is a Secret of
+        that name that does not belong to the GameServer. A Secret that still belongs to an earlier
+        GameServer of the same name (garbage collection pending) answers `503` with `Retry-After`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RconPasswordRequest'
+      responses:
+        '200':
+          description: The password is stored (first or repeated call with the same password).
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RconPasswordResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/RconPasswordConflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -140,8 +194,25 @@ components:
             type: about:blank
             title: Not Found
             status: 404
+    RconPasswordConflict:
+      description: |
+        The Secret `<gameServer>-rcon` already holds another password, or it exists and does not
+        belong to the GameServer (type `.../rcon-password-conflict`). Not retried: the game server
+        does not become `Ready`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://spawnpoint.sxcs.de/problems/rcon-password-conflict
+            title: Another RCON password is stored
+            status: 409
+            detail: Secret cs2-competitive-abcde-xyz12-rcon holds another password
     ServiceUnavailable:
-      description: No free Steam server account available right now (type `.../token-pool-exhausted`), or a dependency is unreachable. Retry after `Retry-After` seconds.
+      description: |
+        No free Steam server account available right now (type `.../token-pool-exhausted`, token
+        claim only), the RCON password Secret of an earlier GameServer of the same name is not
+        garbage-collected yet, or a dependency is unreachable. Retry after `Retry-After` seconds.
       headers:
         Retry-After:
           description: Seconds after which the claim may be retried.
@@ -203,6 +274,41 @@ components:
         account: gslt-730-0007
         appId: 730
         token: 0123456789ABCDEF0123456789ABCDEF
+
+    RconPasswordRequest:
+      type: object
+      required: [gameServer, password]
+      additionalProperties: false
+      properties:
+        gameServer:
+          $ref: '#/components/schemas/GameServerName'
+        password:
+          type: string
+          format: password
+          description: |
+            The server's RCON password as `rcon-init` wrote it (32 hex characters). Secret; never
+            log it.
+          minLength: 16
+          maxLength: 128
+          pattern: '^[A-Za-z0-9]+$'
+          x-spawnpoint-secret: true
+      example:
+        gameServer: cs2-competitive-abcde-xyz12
+        password: 0123456789abcdef0123456789abcdef
+
+    RconPasswordResponse:
+      type: object
+      required: [gameServer, secret]
+      properties:
+        gameServer:
+          $ref: '#/components/schemas/GameServerName'
+        secret:
+          type: string
+          description: Name of the Secret that holds the password (`<gameServer>-rcon`).
+          example: cs2-competitive-abcde-xyz12-rcon
+      example:
+        gameServer: cs2-competitive-abcde-xyz12
+        secret: cs2-competitive-abcde-xyz12-rcon
 
     Problem:
       type: object

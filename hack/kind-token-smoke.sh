@@ -10,10 +10,11 @@
 #      -> the pool grows to its target (max(--fleet-max-replicas 2, 1) + reserve 1 = 3) with Steam
 #      accounts in the fake and token Secrets,
 #   2. the GameServer's token-claim claims an account, the GameServer becomes Ready (fake CS2 +
-#      sidecar), the account is Assigned to it, and the fake CS2 got exactly that token: its RCON
-#      "version" answer carries the token's SHA-256, compared with the Secret's, never the token,
+#      sidecar, which stores its RCON password at the same api), the account is Assigned to it, and
+#      the fake CS2 got exactly that token: its RCON "version" answer carries the token's SHA-256,
+#      compared with the Secret's, never the token,
 #   3. bufferSize 0 deletes the GameServer -> the account is Free again,
-#   4. no token in any log (controller, api, token-claim) or event.
+#   4. no token in any log (controller, api, token-claim) or event, no RCON password on the GameServer.
 # Cleans up everything it created. Only ever talks to the kind cluster's own kubeconfig.
 set -euo pipefail
 
@@ -31,12 +32,14 @@ export KUBECONFIG="${KIND_KUBECONFIG:-$REPO_ROOT/bin/kind.kubeconfig}"
 CTX="kind-${KIND_CLUSTER}"
 k() { "$KUBECTL" --context "$CTX" -n "$NS" "$@"; }
 kc() { "$KUBECTL" --context "$CTX" "$@"; }
+# shellcheck source=hack/kind-internal-api.sh
+. "$REPO_ROOT/hack/kind-internal-api.sh"
 
 GOLDEN=smoke-token-golden
 TPL=smoke-token
 BUILD="$(date +%s)"
 GB="cs2-${BUILD}"
-API=spawnpoint-api-smoke
+API="$INTERNAL_API_NAME"
 RCON_POD=smoke-token-rcon
 STEAM="http://${STEAM_ADDR}"
 WORK="$(mktemp -d)"
@@ -49,8 +52,6 @@ IMAGE="spawnpoint:smoke-${BUILD}"
 ENTRY_CM=spawnpoint-cs2-entry
 ENTRY_CM_EXISTED=true
 k get configmap "$ENTRY_CM" >/dev/null 2>&1 || ENTRY_CM_EXISTED=false
-API_RBAC_EXISTED=true
-kc get clusterrole spawnpoint-api >/dev/null 2>&1 || API_RBAC_EXISTED=false
 
 cleanup() {
   local rc=$?
@@ -63,7 +64,7 @@ cleanup() {
       [ -f "$f" ] && { echo "--- $(basename "$f") (tail)" >&2; tail -n 40 "$f" >&2; }
     done
     echo "--- api (tail)" >&2
-    k logs "deploy/$API" -c api --tail=40 >&2 2>/dev/null
+    internal_api_logs 40 >&2
   fi
   k delete servertemplate "$TPL" --ignore-not-found --wait=true >/dev/null 2>&1
   k wait --for=delete fleet/"$TPL" --timeout=60s >/dev/null 2>&1
@@ -80,14 +81,7 @@ cleanup() {
   for a in $(k get steamserveraccounts -o name 2>/dev/null); do
     k patch "$a" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
   done
-  k delete deploy "$API" --ignore-not-found --wait=true >/dev/null 2>&1
-  k delete svc "$API" --ignore-not-found >/dev/null 2>&1
-  k delete rolebinding "$API" --ignore-not-found >/dev/null 2>&1
-  k delete serviceaccount "$API" --ignore-not-found >/dev/null 2>&1
-  kc delete clusterrolebinding "$API" --ignore-not-found >/dev/null 2>&1
-  if [ "$API_RBAC_EXISTED" = false ]; then
-    kc delete -f "$REPO_ROOT/config/rbac/api/role.yaml" --ignore-not-found >/dev/null 2>&1
-  fi
+  internal_api_down
   k delete gamebuild "$GB" --ignore-not-found --wait=true >/dev/null 2>&1
   k delete job "${GB}-build" --ignore-not-found --cascade=foreground --wait=true >/dev/null 2>&1
   k delete pod "${GB}-verify" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1
@@ -172,56 +166,7 @@ PIDS+=($!)
 wait_for "fake Steam at $STEAM" 20 curl -sf "$STEAM/_fake/accounts"
 
 echo "--- api role in the cluster (Deployment $API, Role/ClusterRole spawnpoint-api)"
-kc apply -f "$REPO_ROOT/config/rbac/api/role.yaml" >/dev/null
-k apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: ServiceAccount
-metadata: {name: ${API}}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: ${API}}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: spawnpoint-api}
-subjects: [{kind: ServiceAccount, name: ${API}, namespace: ${NS}}]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: ${API}}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: spawnpoint-api}
-subjects: [{kind: ServiceAccount, name: ${API}, namespace: ${NS}}]
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: ${API}}
-spec:
-  replicas: 1
-  selector: {matchLabels: {app: ${API}}}
-  template:
-    metadata: {labels: {app: ${API}}}
-    spec:
-      serviceAccountName: ${API}
-      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
-      containers:
-      - name: api
-        image: ${IMAGE}
-        args: ["--role=api", "--namespace=${NS}", "--api-bind-address=:8080", "--internal-bind-address=:8082",
-               "--oidc-issuer-url=http://127.0.0.1:8090", "--oidc-audience=spawnpoint"]
-        ports: [{name: http, containerPort: 8080}, {name: internal, containerPort: 8082}]
-        readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 2}
-        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-      - name: fake-issuer
-        image: ${IMAGE}
-        command: ["/apismoke", "fake-issuer", "--listen", "127.0.0.1:8090"]
-        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
----
-apiVersion: v1
-kind: Service
-metadata: {name: ${API}}
-spec:
-  selector: {app: ${API}}
-  ports: [{name: internal, port: 8082, targetPort: internal}]
-EOF
-k rollout status "deploy/$API" --timeout=120s >/dev/null || fail "api Deployment not ready"
+internal_api_up "$IMAGE" || fail "api Deployment not ready"
 
 echo "--- controller (fake Steam, steamToken required by default), log: $CONTROLLER_LOG"
 "$WORK/manager" \
@@ -243,7 +188,7 @@ echo "--- controller (fake Steam, steamToken required by default), log: $CONTROL
   --steam-token=required \
   --steam-pool-reserve=1 \
   --steam-pool-shrink-delay=1h \
-  --internal-api-url="http://${API}.${NS}.svc.cluster.local:8082" \
+  --internal-api-url="$INTERNAL_API_URL" \
   --metrics-bind-address=127.0.0.1:18093 \
   --metrics-secure=false \
   --health-probe-bind-address=0 \
@@ -299,8 +244,10 @@ echo "GameServer $GS Ready with account $ACCOUNT"
 echo "--- the fake CS2 got exactly the token of $ACCOUNT (RCON version, SHA-256 only)"
 ip="$(k get gameserver "$GS" -o jsonpath='{.metadata.annotations.spawnpoint\.sxcs\.de/public-address}')"
 [ -n "$ip" ] || fail "GameServer $GS has no public address"
-k get gameserver "$GS" -o jsonpath='{.metadata.annotations.agones\.dev/sdk-rcon-password}' |
-  k create secret generic "$RCON_POD" --from-file=password=/dev/stdin >/dev/null
+PW="$(rcon_secret_password "$GS")"
+[ "${#PW}" = 32 ] || fail "GameServer $GS has no RCON password Secret"
+assert_no_password_annotation "$GS" "$PW" || exit 1
+printf '%s' "$PW" | k create secret generic "$RCON_POD" --from-file=password=/dev/stdin >/dev/null
 k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -347,6 +294,11 @@ for a in $(accounts_json | jq -r '.items[].metadata.name'); do
   done
   ! k get events -o yaml | grep -qF "$tok" || fail "an event contains the token of $a"
 done
+for f in "$CONTROLLER_LOG" "$WORK/api.log"; do
+  ! grep -qF "$PW" "$f" || fail "$(basename "$f") contains the RCON password"
+done
+grep -q 'RCON password stored' "$WORK/api.log" || fail "no audit line of the RCON password in the api log"
+
 key="$(cat "$WORK/steam-key")"
 ! grep -qF "$key" "$CONTROLLER_LOG" || fail "the controller log contains the Steam Web API key"
 curl -sf "http://127.0.0.1:18093/metrics" | grep -q '^spawnpoint_steam_accounts{phase="Free"} 3' ||

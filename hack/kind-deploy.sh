@@ -348,7 +348,21 @@ lease_ready() { [ "$(call GET "/v1/leases/$LEASE" "$LEASES_TOKEN")" = 200 ] && [
 wait_for "lease $LEASE Ready" 120 lease_ready
 wait_for "webhook lease.ready" 60 webhook_event lease.ready "$LEASE"
 expect_status 200 "$(call GET "/v1/leases/$LEASE/credentials" "$ALL_TOKEN")" "credentials"
-[ -n "$(body .rconPassword)" ] || fail "empty rconPassword"
+PW="$(body .rconPassword)"
+[ -n "$PW" ] || fail "empty rconPassword"
+# The sidecar stored the password through the internal endpoint (spec §7, §9): Secret
+# <gameserver>-rcon owned by the GameServer, never an annotation.
+GS="$(k get serverlease "$LEASE" -o jsonpath='{.status.gameServerName}')"
+[ "$PW" = "$(k get secret "$GS-rcon" -o jsonpath='{.data.rconPassword}' | base64 -d)" ] ||
+  fail "credentials of $LEASE differ from the Secret $GS-rcon"
+[ "$(k get secret "$GS-rcon" -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')" = "GameServer/$GS" ] ||
+  fail "Secret $GS-rcon is not owned by GameServer $GS"
+k get gameservers -o yaml >"$WORK/gameservers.yaml"
+! grep -qF "$PW" "$WORK/gameservers.yaml" || fail "kubectl get gameserver -o yaml contains the RCON password of $GS"
+! grep -q 'agones.dev/sdk-rcon-password' "$WORK/gameservers.yaml" || fail "a GameServer has the annotation agones.dev/sdk-rcon-password"
+r logs -l app.kubernetes.io/component=api,app.kubernetes.io/instance="$RELEASE" --tail=-1 >"$WORK/api-rcon.log"
+grep -q 'RCON password stored' "$WORK/api-rcon.log" || fail "no audit line of the RCON password in the api logs"
+! grep -qF "$PW" "$WORK/api-rcon.log" || fail "the api logs contain the RCON password"
 echo "--- status UI (hack/kind-ui-smoke.sh) while lease $LEASE is Ready"
 LEASE="$LEASE" KUBECTL="$KUBECTL" KIND_CLUSTER="$KIND_CLUSTER" GAMESERVER_NAMESPACE="$NS" RELEASE_NAMESPACE="$RNS" RELEASE="$RELEASE" \
   "$REPO_ROOT/hack/kind-ui-smoke.sh"

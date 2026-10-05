@@ -376,6 +376,9 @@ kubernetes.pod_namespace:"spawnpoint" AND logger:audit AND _msg:"Credentials req
 # Token claims that were not granted (audit, api)
 kubernetes.pod_namespace:"spawnpoint" AND logger:audit AND _msg:~"Token claim" AND NOT result:granted
 
+# RCON passwords the api refused to store (audit, api; the GameServer does not become Ready)
+kubernetes.pod_namespace:"spawnpoint" AND logger:audit AND _msg:"RCON password rejected"
+
 # The sidecar of one game server
 kubernetes.pod_namespace:"cs2" AND kubernetes.pod_name:"cs2-competitive-abcde-fghij" AND kubernetes.container_name:sidecar
 

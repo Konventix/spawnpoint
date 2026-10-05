@@ -99,7 +99,7 @@ func (s *InternalServer) checkPod(ctx context.Context, id *podIdentity, gsName s
 		return blankProblem(ctx, http.StatusForbidden, "the pod of the token no longer exists")
 	}
 	owner := metav1.GetControllerOf(pod)
-	if owner == nil || owner.Kind != "GameServer" || !strings.HasPrefix(owner.APIVersion, agonesv1.SchemeGroupVersion.Group+"/") ||
+	if owner == nil || owner.Kind != kindGameServer || !strings.HasPrefix(owner.APIVersion, agonesv1.SchemeGroupVersion.Group+"/") ||
 		owner.Name != gsName {
 		return blankProblem(ctx, http.StatusForbidden, "the pod of the token does not belong to GameServer "+gsName)
 	}

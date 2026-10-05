@@ -23,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +89,65 @@ func (f *fakeSDK) state() (ready, health int, annotations map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.ready, f.health, maps.Clone(f.annotations)
+}
+
+// fakeStore records the stored passwords. Until release is closed it blocks like an internal API
+// that is not reachable yet; err makes it reject the password.
+type fakeStore struct {
+	mu      sync.Mutex
+	stored  map[string]string
+	calls   int
+	readyAt int // Ready calls of the SDK when the password was stored
+	sdk     *fakeSDK
+	release chan struct{}
+	err     error
+}
+
+func newFakeStore(sdk *fakeSDK) *fakeStore {
+	release := make(chan struct{})
+	close(release)
+	return &fakeStore{stored: map[string]string{}, sdk: sdk, release: release, readyAt: -1}
+}
+
+func (f *fakeStore) StorePassword(ctx context.Context, gameServer, password string) error {
+	f.mu.Lock()
+	f.calls++
+	release := f.release
+	f.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-release:
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.stored[gameServer] = password
+	f.readyAt, _, _ = f.sdk.state()
+	return nil
+}
+
+func (f *fakeStore) get(gameServer string) (string, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stored[gameServer], f.readyAt
+}
+
+// assertNoPasswordAnnotation checks that no GameServer annotation holds the password (spec §19:
+// the RCON password is never an annotation).
+func assertNoPasswordAnnotation(t *testing.T, sdk *fakeSDK, password string) {
+	t.Helper()
+	_, _, ann := sdk.state()
+	for k, v := range ann {
+		if strings.Contains(v, password) {
+			t.Errorf("annotation %s holds the RCON password", k)
+		}
+	}
+	if _, ok := ann[spawnpointv1alpha1.AnnotationRCONPassword]; ok {
+		t.Errorf("legacy annotation %s is set", spawnpointv1alpha1.AnnotationRCONPassword)
+	}
 }
 
 // startServer runs the in-repo fake RCON server with the fake CS2 status output.
@@ -160,10 +220,14 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 		return statusHandler(cmd)
 	})
 
+	store := newFakeStore(sdk)
+	release := make(chan struct{})
+	store.release = release
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, sdk, o) }()
+	go func() { done <- Run(ctx, sdk, store, o) }()
 
 	eventually(t, "health pings before the IP is known", func() bool {
 		_, health, _ := sdk.state()
@@ -186,14 +250,29 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 	mu.Lock()
 	serverUp = true
 	mu.Unlock()
+	eventually(t, "the sidecar storing the password", func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.calls == 1
+	})
+	time.Sleep(100 * time.Millisecond)
+	if ready, _, _ := sdk.state(); ready != 0 {
+		t.Fatal("Ready before the internal API stored the password")
+	}
+	close(release)
 	eventually(t, "Ready", func() bool {
 		ready, _, _ := sdk.state()
 		return ready == 1
 	})
-	_, _, ann := sdk.state()
-	if got := ann[spawnpointv1alpha1.AnnotationRCONPassword]; got != password {
-		t.Errorf("RCON password annotation is not the password from the file")
+	got, readyAt := store.get("gs-1")
+	if got != password {
+		t.Errorf("stored password is not the password from the file")
 	}
+	if readyAt != 0 {
+		t.Errorf("password stored after Ready")
+	}
+	assertNoPasswordAnnotation(t, sdk, password)
+	_, _, ann := sdk.state()
 	if got := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; got != "10.99.142.111:27015" {
 		t.Errorf("public address annotation = %q", got)
 	}
@@ -223,12 +302,16 @@ func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
 	}
-	err = Run(context.Background(), sdk, o)
+	store := newFakeStore(sdk)
+	err = Run(context.Background(), sdk, store, o)
 	if !errors.Is(err, ErrNotReady) {
 		t.Fatalf("Run = %v, want ErrNotReady", err)
 	}
 	if ready, _, _ := sdk.state(); ready != 0 {
 		t.Fatal("Ready although the server never answered")
+	}
+	if store.calls != 0 {
+		t.Fatal("password stored although the server never answered")
 	}
 	_, health, _ := sdk.state()
 	time.Sleep(50 * time.Millisecond)
@@ -253,7 +336,7 @@ func TestRunNotReadyWhileLevelLoads(t *testing.T) {
 	}
 	o.RCONAddress = startServer(t, password, func(string) string { return loading })
 	o.ReadyTimeout = 300 * time.Millisecond
-	if err := Run(context.Background(), sdk, o); !errors.Is(err, ErrNotReady) {
+	if err := Run(context.Background(), sdk, newFakeStore(sdk), o); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("Run = %v, want ErrNotReady", err)
 	}
 	if ready, _, _ := sdk.state(); ready != 0 {
@@ -268,14 +351,43 @@ func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
 	}
-	err := Run(context.Background(), sdk, o)
+	store := newFakeStore(sdk)
+	err := Run(context.Background(), sdk, store, o)
 	if !errors.Is(err, ErrNotReady) {
 		t.Fatalf("Run = %v, want ErrNotReady", err)
 	}
-	_, _, ann := sdk.state()
-	if _, ok := ann[spawnpointv1alpha1.AnnotationRCONPassword]; ok {
-		t.Fatal("password published although the server rejected it")
+	if store.calls != 0 {
+		t.Fatal("password stored although the server rejected it")
 	}
+	password, _ := ReadPassword(o.PasswordFile)
+	assertNoPasswordAnnotation(t, sdk, password)
+}
+
+// A password the internal API rejects for good (409: another one is stored) keeps the GameServer
+// from becoming Ready; the health pings stop and the Fleet replaces it.
+func TestRunNotReadyWhenStoreRejects(t *testing.T) {
+	sdk := newFakeSDK()
+	sdk.setAddress("10.99.142.115")
+	o := testOptions(t, "")
+	if _, err := WritePassword(o.PasswordFile); err != nil {
+		t.Fatal(err)
+	}
+	password, _ := ReadPassword(o.PasswordFile)
+	o.RCONAddress = startServer(t, password, statusHandler)
+	store := newFakeStore(sdk)
+	store.err = ErrPasswordRejected
+	err := Run(context.Background(), sdk, store, o)
+	if !errors.Is(err, ErrNotReady) || !errors.Is(err, ErrPasswordRejected) {
+		t.Fatalf("Run = %v, want ErrNotReady wrapping ErrPasswordRejected", err)
+	}
+	ready, _, ann := sdk.state()
+	if ready != 0 {
+		t.Fatal("Ready although the password was not stored")
+	}
+	if _, ok := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; ok {
+		t.Fatal("address published although the password was not stored")
+	}
+	assertNoPasswordAnnotation(t, sdk, password)
 }
 
 func TestRunIgnoresInvalidAddress(t *testing.T) {
@@ -284,7 +396,7 @@ func TestRunIgnoresInvalidAddress(t *testing.T) {
 	o := testOptions(t, "127.0.0.1:1")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := Run(ctx, sdk, o); !errors.Is(err, context.DeadlineExceeded) {
+	if err := Run(ctx, sdk, newFakeStore(sdk), o); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Run = %v, want to wait until the context ends", err)
 	}
 	if _, err := os.Stat(o.PublicIPFile); !errors.Is(err, os.ErrNotExist) {
@@ -302,7 +414,7 @@ func TestRunFailsWhenReadyFails(t *testing.T) {
 	}
 	password, _ := ReadPassword(o.PasswordFile)
 	o.RCONAddress = startServer(t, password, statusHandler)
-	if err := Run(context.Background(), sdk, o); !errors.Is(err, ErrNotReady) {
+	if err := Run(context.Background(), sdk, newFakeStore(sdk), o); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("Run = %v, want ErrNotReady", err)
 	}
 }

@@ -27,14 +27,14 @@ unchanged); nothing changes for it.
 Every role's `--namespace` is the game namespace. What must be in the release namespace comes from the
 pod's own namespace (Downward API `POD_NAMESPACE`, the default of `--release-namespace`): the
 controller's leader election Lease and, for the ui, the controller's Lease and the api Deployment.
-`--internal-api-url` (what token-claim in the game server pods calls) is
+`--internal-api-url` (what token-claim and the sidecar in the game server pods call) is
 `http://spawnpoint-api.<release namespace>.svc.cluster.local:8082`.
 
 | Object | What |
 | --- | --- |
 | Deployment `spawnpoint-controller` | `--role=controller --namespace=<gameNamespace>`, 1 replica, leader election (Lease `f059856e.sxcs.de` in the release namespace), probes on `:8081` (`/healthz`, `/readyz`), metrics on `:8080` (plain HTTP, Service `spawnpoint-controller-metrics`). Caches only the game namespace. `SPAWNPOINT_IMAGE` is the chart's own image reference, so the build verifier, `rcon-init` and sidecar containers it creates run the same digest. Webhook HMAC secret mounted as a file (`--webhook-secret-file`). `STEAM_API_KEY` from Secret `spawnpoint-steam` (both in the release namespace). |
 | Deployment `spawnpoint-api` | `--role=api --namespace=<gameNamespace>`, `api.replicas` (default 2, spread over nodes), one listener `:8080` for `/v1`, `/healthz`, `/readyz`, `/metrics`, internal claim port `:8082`; PodDisruptionBudget (`minAvailable: 1`) when replicas > 1. |
-| Service `spawnpoint-api` | port 80 → `http`: `http://spawnpoint-api.<release namespace>.svc.cluster.local` inside the cluster; port 8082 → `internal` (token claim). |
+| Service `spawnpoint-api` | port 80 → `http`: `http://spawnpoint-api.<release namespace>.svc.cluster.local` inside the cluster; port 8082 → `internal` (token claim, RCON password). |
 | Ingress `spawnpoint-api` (optional) | `api.ingress.enabled`: internal face (class `nginx`, 10.97.142.200, `whitelist-source-range: 10.0.0.0/8`, cert-manager `letsencrypt-prod`), host `spawnpoint-api.cloud.sxcs.de` / `spawnpoint-api-dev.cloud.sxcs.de`, for Konventix, which cannot reach the Service. Routes **only** the path prefix `/v1` to the Service port `http`: `/metrics`, `/healthz`, `/readyz` (same port, unauthenticated) and the internal claim port never go through it (test/chart checks both). Auth unchanged (Authentik JWT). |
 | Deployment, Service, Ingress `spawnpoint-ui` (optional) | `ui.enabled`: the read-only status page ([ui.md](ui.md)), 1 replica, `--namespace=<gameNamespace>`, Roles `spawnpoint-ui` (game namespace) and `spawnpoint-ui-release` (release namespace: Lease and api Deployment only), no Secrets, Ingress on the internal face, host `spawnpoint.cloud.sxcs.de` / `spawnpoint-dev.cloud.sxcs.de`. |
 | CronJob `spawnpoint-version-watcher` | spec §6.4, the chart form of `config/version-watcher/` (`versionWatcher.enabled`). Runs in the release namespace, creates GameBuilds in the game namespace (its Role is bound there). |
@@ -126,7 +126,7 @@ none has an address a policy could name). Kubelet probes are host traffic and no
 | Policy | Port | From |
 | --- | --- | --- |
 | `spawnpoint-api` | `http` (REST API and `/metrics`) | namespaces `apiFromNamespaces` (`konventix`) and `metricsFromNamespaces` (`victoria-metrics`); with `api.ingress.enabled` the internal ingress controller (`internalIngressFrom`) |
-| `spawnpoint-api` | `internal` (token claim, with `api.internal.enabled`) | namespace `gameNamespace` (`kubernetes.io/metadata.name`); the claim itself checks the pod's token by TokenReview |
+| `spawnpoint-api` | `internal` (token claim, RCON password) | namespace `gameNamespace` (`kubernetes.io/metadata.name`); the endpoints themselves check the pod's token by TokenReview |
 | `spawnpoint-controller` | `metrics` | `metricsFromNamespaces` |
 | `spawnpoint-ui` | `http` | `internalIngressFrom` only |
 
@@ -170,7 +170,7 @@ them).
 | `controller.steam.{existingSecret,secretKey,optional}` | `spawnpoint-steam`, `STEAM_API_KEY`, `true` | Secret in the release namespace; env `STEAM_API_KEY` in the controller only (spec §12). Without a key the token pool does not run. |
 | `controller.steamToken` | `required` | `--steam-token`: templates without `steamToken` claim a GSLT (`required`) or start without (`disabled`, LAN; kind). |
 | `api.replicas`, `api.oidc.*`, `api.service.{name,port}` | 2, required, `spawnpoint-api`/80 | |
-| `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim, M8, spec §7): `--internal-bind-address`, extra container/Service port reachable from the game namespace; the controller gets `--internal-api-url=http://<service>.<release namespace>.svc.cluster.local:<port>`. `false` passes `--internal-bind-address=` (off). The api then also has ClusterRole `spawnpoint-api-<release namespace>` with `tokenreviews` create, its only cluster-wide right. |
+| `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim and RCON password, spec §7): `--internal-bind-address`, extra container/Service port reachable from the game namespace; the controller gets `--internal-api-url=http://<service>.<release namespace>.svc.cluster.local:<port>`. Required: every game server's sidecar stores its RCON password there before it becomes Ready, so `enabled: false` fails the rendering. The api also has ClusterRole `spawnpoint-api-<release namespace>` with `tokenreviews` create, its only cluster-wide right. |
 | `api.ingress.{enabled,className,host,tlsSecretName,annotations}` | `false`, `nginx`, `spawnpoint-api.cloud.sxcs.de`, `spawnpoint-api-tls`, cert-manager `letsencrypt-prod` + `whitelist-source-range: 10.0.0.0/8` | Only `/v1` is routed. `values-dev.yaml`: on, `spawnpoint-api-dev.cloud.sxcs.de`. DNS below. |
 | `ui.{enabled,addressPoolSize,timeZone,refresh}` | `false`, 41, `Europe/Berlin`, `10s` | Status page ([ui.md](ui.md)); `values-dev.yaml` turns it on. |
 | `ui.service.{name,port}`, `ui.ingress.*` | `spawnpoint-ui`/80; ingress on, `nginx`, `spawnpoint.cloud.sxcs.de`, `spawnpoint-ui-tls`, same annotations as the api | `values-dev.yaml`: host `spawnpoint-dev.cloud.sxcs.de`. |
@@ -203,6 +203,28 @@ them).
 
 Check a release locally: `helm show chart oci://registry.sxcs.de/spawnpoint/spawnpoint/charts/spawnpoint --version X.Y.Z`
 (after `helm registry login registry.sxcs.de`).
+
+### Upgrade notes
+
+**RCON password via the internal endpoint (internal contract 0.2.0, spec §7, §9, §19).** The sidecar
+no longer writes the RCON password as GameServer annotation `agones.dev/sdk-rcon-password`; it posts
+it to `POST /internal/v1/rcon-password` of the api (projected token, same checks as the token
+claim), which stores it in the immutable Secret `<gameserver>-rcon` in the game namespace, owned by
+the GameServer. The lease controller copies it from there into `<lease>-credentials`.
+
+- The api needs its internal listener (`api.internal.enabled: true`, the default; `false` no longer
+  renders) and its Role gains `secrets` create (generated, part of the chart).
+- Every Fleet rolls once (the sidecar gets `--internal-api-url`, `--internal-token-file` and the
+  projected token volume). Ready servers are replaced; Allocated servers keep running with their
+  credentials Secret.
+- For this one release the lease controller falls back to the annotation when a GameServer has no
+  `<gameserver>-rcon` Secret, so a lease that lands on a not yet replaced server of the old Fleet
+  still gets its credentials. The fallback is removed in the next release; check before upgrading
+  past it that no GameServer still carries the annotation:
+  `kubectl -n <gameNamespace> get gameservers -o json | jq -r '.items[] | select(.metadata.annotations["agones.dev/sdk-rcon-password"]) | .metadata.name'`
+  (prints names only).
+- If the api is not reachable while the Fleets roll, new servers wait unready (the sidecar retries
+  without its own deadline) and become Ready once it answers.
 
 ## 3. Dev release: spawnpoint-dev with game namespace cs2-dev
 

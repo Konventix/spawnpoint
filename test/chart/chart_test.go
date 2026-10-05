@@ -573,26 +573,24 @@ func TestInternalClaimNetworkPolicy(t *testing.T) {
 	}
 }
 
-// api.internal.enabled=false switches the listener off explicitly (the binary listens by default)
-// and drops the Service port; without imagePullSecrets the controller gets no flag.
-func TestInternalDisabledAndNoPullSecrets(t *testing.T) {
+// api.internal.enabled=false does not render: every game server stores its RCON password through
+// the internal endpoint (spec §7, §9). Without imagePullSecrets the controller gets no flag.
+func TestInternalRequiredAndNoPullSecrets(t *testing.T) {
+	args := []string{"template", "spawnpoint", chartDir, "--namespace", "spawnpoint",
+		"-f", chartDir + "/ci/prod-values.yaml", "--set", "api.internal.enabled=false"}
+	out, err := exec.Command(helm(t), args...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "api.internal.enabled=false is no longer supported") {
+		t.Errorf("helm template with api.internal.enabled=false: err %v, output %s", err, out)
+	}
+
 	objs := render(t, "cs2", chartDir+"/ci/prod-values.yaml",
-		writeValues(t, "imagePullSecrets: []\napi: {internal: {enabled: false}}\ncontroller: {steamToken: disabled}"))
-	var controller, api appsv1.Deployment
+		writeValues(t, "imagePullSecrets: []\ncontroller: {steamToken: disabled}"))
+	var controller appsv1.Deployment
 	into(t, mustFind(t, objs, "Deployment", "spawnpoint-controller"), &controller)
-	into(t, mustFind(t, objs, "Deployment", "spawnpoint-api"), &api)
-	apiArgs := api.Spec.Template.Spec.Containers[0].Args
-	if !slices.Contains(apiArgs, "--internal-bind-address=") {
-		t.Errorf("api args do not disable the internal listener: %v", apiArgs)
-	}
-	args := strings.Join(controller.Spec.Template.Spec.Containers[0].Args, " ")
-	if strings.Contains(args, "--image-pull-secrets") || !strings.Contains(args, "--steam-token=disabled") {
-		t.Errorf("controller args %s", args)
-	}
-	var svc corev1.Service
-	into(t, mustFind(t, objs, "Service", "spawnpoint-api"), &svc)
-	if len(svc.Spec.Ports) != 1 {
-		t.Errorf("Service ports %v", svc.Spec.Ports)
+	joined := strings.Join(controller.Spec.Template.Spec.Containers[0].Args, " ")
+	if strings.Contains(joined, "--image-pull-secrets") || !strings.Contains(joined, "--steam-token=disabled") ||
+		!strings.Contains(joined, "--internal-api-url=") {
+		t.Errorf("controller args %s", joined)
 	}
 }
 

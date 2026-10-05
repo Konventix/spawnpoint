@@ -46,7 +46,7 @@ const (
 	// defaults added by the Agones webhooks never cause an update loop.
 	AnnotationSpecHash = "spawnpoint.sxcs.de/spec-hash"
 	// LabelGameServer names the GameServer a per-GameServer Service belongs to.
-	LabelGameServer = "spawnpoint.sxcs.de/gameserver"
+	LabelGameServer = spawnpointv1alpha1.LabelGameServer
 	// LabelCPUClass is the node label cpuClass selects (spec §10).
 	LabelCPUClass = "spawnpoint.sxcs.de/cpu-class"
 	// AnnotationMetalLBPool selects the MetalLB address pool of a Service.
@@ -70,8 +70,8 @@ const (
 	PublicIPFile = SharedDir + "/public_ip"
 	// SteamTokenFile is where token-claim writes the GSLT; entry.sh exports it as SRCDS_TOKEN.
 	SteamTokenFile = SharedDir + "/srcds_token"
-	// InternalTokenDir holds the projected ServiceAccount token of token-claim (audience
-	// InternalAudience), InternalTokenFile the token itself.
+	// InternalTokenDir holds the projected ServiceAccount token of token-claim and sidecar
+	// (audience InternalAudience), InternalTokenFile the token itself.
 	InternalTokenDir  = "/var/run/secrets/spawnpoint"
 	InternalTokenFile = InternalTokenDir + "/token"
 	// InternalAudience is the audience of the projected token the internal API checks (spec §7).
@@ -97,7 +97,7 @@ const (
 	internalTokenVolume = "spawnpoint-token"
 	saTokenPath         = "/var/run/secrets/kubernetes.io/serviceaccount"
 	// internalTokenExpiry is the expirationSeconds of the projected token (the minimum Kubernetes
-	// allows); the kubelet rotates it and token-claim reads it freshly for every attempt.
+	// allows); the kubelet rotates it and token-claim and sidecar read it freshly for every attempt.
 	internalTokenExpiry = int64(600)
 )
 
@@ -221,6 +221,7 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 		nodeSelector[LabelCPUClass] = tpl.Spec.CPUClass
 	}
 	noTokenMount := corev1.VolumeMount{Name: noTokenVolume, MountPath: saTokenPath, ReadOnly: true}
+	internalTokenMount := corev1.VolumeMount{Name: internalTokenVolume, MountPath: InternalTokenDir, ReadOnly: true}
 	sharedMount := corev1.VolumeMount{Name: sharedVolume, MountPath: SharedDir}
 	spawnpointSecurity := &corev1.SecurityContext{
 		AllowPrivilegeEscalation: new(false),
@@ -306,9 +307,12 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 						fmt.Sprintf("--rcon-address=127.0.0.1:%d", GamePort),
 						"--rcon-password-file="+RCONPasswordFile,
 						"--public-ip-file="+PublicIPFile,
+						"--internal-api-url="+cfg.InternalAPIURL,
+						"--internal-token-file="+InternalTokenFile,
 					),
-					Resources:                guaranteed(sidecarCPU, sidecarMemory),
-					VolumeMounts:             []corev1.VolumeMount{sharedMount, noTokenMount},
+					Resources: guaranteed(sidecarCPU, sidecarMemory),
+					// The projected token stores the RCON password at the internal API (spec §9).
+					VolumeMounts:             []corev1.VolumeMount{sharedMount, noTokenMount, internalTokenMount},
 					TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 					SecurityContext:          spawnpointSecurity,
 				},
@@ -347,19 +351,36 @@ func newGameServerPodTemplate(tpl *spawnpointv1alpha1.ServerTemplate, b activeBu
 				{Name: noTokenVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 					Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("1Mi")),
 				}}},
+				internalTokenVolumeSpec(),
 			},
 		},
 	}
 	if tokenRequired {
-		addTokenClaim(&pod.Spec, cfg, sharedMount, noTokenMount, spawnpointSecurity)
+		addTokenClaim(&pod.Spec, cfg, sharedMount, noTokenMount, internalTokenMount, spawnpointSecurity)
 	}
 	return pod
 }
 
-// addTokenClaim adds the token-claim init container (first, before rcon-init) and its projected
-// ServiceAccount token with audience InternalAudience (spec §9). Only token-claim mounts that
-// token; the pod keeps the ServiceAccount Agones sets.
-func addTokenClaim(pod *corev1.PodSpec, cfg FleetConfig, sharedMount, noTokenMount corev1.VolumeMount,
+// internalTokenVolumeSpec is the projected ServiceAccount token with audience InternalAudience
+// (spec §9). Only token-claim and the sidecar mount it, never cs2; the pod keeps the
+// ServiceAccount Agones sets.
+func internalTokenVolumeSpec() corev1.Volume {
+	return corev1.Volume{
+		Name: internalTokenVolume,
+		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: new(int32(0o440)),
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+				Audience:          InternalAudience,
+				ExpirationSeconds: new(internalTokenExpiry),
+				Path:              "token",
+			}}},
+		}},
+	}
+}
+
+// addTokenClaim adds the token-claim init container (first, before rcon-init) with the projected
+// ServiceAccount token (spec §9).
+func addTokenClaim(pod *corev1.PodSpec, cfg FleetConfig, sharedMount, noTokenMount, internalTokenMount corev1.VolumeMount,
 	security *corev1.SecurityContext) {
 	claim := corev1.Container{
 		Name:  tokenClaimContainer,
@@ -373,24 +394,12 @@ func addTokenClaim(pod *corev1.PodSpec, cfg FleetConfig, sharedMount, noTokenMou
 		Env: []corev1.EnvVar{{Name: GameServerNameEnv, ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"},
 		}}},
-		Resources: guaranteed(sidecarCPU, sidecarMemory),
-		VolumeMounts: []corev1.VolumeMount{sharedMount, noTokenMount,
-			{Name: internalTokenVolume, MountPath: InternalTokenDir, ReadOnly: true}},
+		Resources:                guaranteed(sidecarCPU, sidecarMemory),
+		VolumeMounts:             []corev1.VolumeMount{sharedMount, noTokenMount, internalTokenMount},
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		SecurityContext:          security,
 	}
 	pod.InitContainers = append([]corev1.Container{claim}, pod.InitContainers...)
-	pod.Volumes = append(pod.Volumes, corev1.Volume{
-		Name: internalTokenVolume,
-		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
-			DefaultMode: new(int32(0o440)),
-			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-				Audience:          InternalAudience,
-				ExpirationSeconds: new(internalTokenExpiry),
-				Path:              "token",
-			}}},
-		}},
-	})
 }
 
 // cs2Env is the environment of the cs2 container: the template's env sorted by key, then the

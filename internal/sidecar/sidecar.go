@@ -18,8 +18,9 @@ limitations under the License.
 // rcon-init init container, which writes a random RCON password into the shared emptyDir, and the
 // sidecar, which talks to the Agones SDK. The sidecar sends health pings, waits for the public IP
 // the template controller publishes on the GameServer, hands it to cs2 through the shared dir,
-// waits until the server answers RCON "status", publishes the RCON password and address as
-// GameServer annotations and marks the GameServer Ready.
+// waits until the server answers RCON "status", stores the RCON password at the api role's
+// internal endpoint (Secret "<gameserver>-rcon", never an annotation), publishes the address as a
+// GameServer annotation and marks the GameServer Ready.
 package sidecar
 
 import (
@@ -101,9 +102,10 @@ func (o Options) withDefaults() Options {
 }
 
 // Run runs the sidecar until ctx is done. It returns nil after a clean shutdown and an error if the
-// server never became ready; the health pings stop when Run returns. Neither the password nor SDK
-// responses are logged. It logs to the logger in ctx.
-func Run(ctx context.Context, sdk SDK, o Options) error {
+// server never became ready; the health pings stop when Run returns. The GameServer becomes Ready
+// only after store accepted the RCON password. Neither the password nor SDK responses are logged.
+// It logs to the logger in ctx.
+func Run(ctx context.Context, sdk SDK, store PasswordStore, o Options) error {
 	o = o.withDefaults()
 	log := logr.FromContextOrDiscard(ctx)
 
@@ -115,7 +117,7 @@ func Run(ctx context.Context, sdk SDK, o Options) error {
 	}()
 	defer func() { stopHealth(); <-healthDone }()
 
-	ip, err := waitPublicIP(ctx, sdk, o.PollInterval)
+	gsName, ip, err := waitPublicIP(ctx, sdk, o.PollInterval)
 	if err != nil {
 		return err
 	}
@@ -132,14 +134,20 @@ func Run(ctx context.Context, sdk SDK, o Options) error {
 		return err
 	}
 
+	// The store retries on its own until the API accepts the password; a rejection (another password
+	// is stored for this GameServer) is final.
+	if err := store.StorePassword(ctx, gsName, password); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: could not store the RCON password: %w", ErrNotReady, err)
+	}
+
 	address := net.JoinHostPort(ip, strconv.Itoa(o.GamePort))
 	steps := []struct {
 		what string
 		call func() error
 	}{
-		{"set the RCON password annotation", func() error {
-			return sdk.SetAnnotation(spawnpointv1alpha1.SDKKeyRCONPassword, password)
-		}},
 		{"set the public address annotation", func() error {
 			return sdk.SetAnnotation(spawnpointv1alpha1.SDKKeyPublicAddress, address)
 		}},
@@ -180,8 +188,8 @@ func healthLoop(ctx context.Context, sdk SDK, interval time.Duration) {
 }
 
 // waitPublicIP polls the GameServer until the template controller has published the IP of its
-// Service.
-func waitPublicIP(ctx context.Context, sdk SDK, interval time.Duration) (string, error) {
+// Service. It returns the GameServer's name and the IP.
+func waitPublicIP(ctx context.Context, sdk SDK, interval time.Duration) (string, string, error) {
 	log := logr.FromContextOrDiscard(ctx)
 	for attempt := 1; ; attempt++ {
 		gs, err := sdk.GameServer()
@@ -192,8 +200,8 @@ func waitPublicIP(ctx context.Context, sdk SDK, interval time.Duration) (string,
 			}
 		default:
 			value := strings.TrimSpace(gs.GetObjectMeta().GetAnnotations()[spawnpointv1alpha1.AnnotationPublicAddress])
-			if ip := net.ParseIP(value); ip != nil {
-				return ip.String(), nil
+			if ip := net.ParseIP(value); ip != nil && gs.GetObjectMeta().GetName() != "" {
+				return gs.GetObjectMeta().GetName(), ip.String(), nil
 			}
 			if value != "" {
 				log.Info("Ignoring invalid public address annotation", "value", value)
@@ -204,7 +212,7 @@ func waitPublicIP(ctx context.Context, sdk SDK, interval time.Duration) (string,
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		case <-time.After(interval):
 		}
 	}

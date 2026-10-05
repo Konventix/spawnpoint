@@ -73,7 +73,7 @@ spec:
             {{- end }}
             - --steam-token={{ $c.steamToken }}
             {{- with .Values.api }}
-            # token-claim in the game server pods calls the api in the release namespace.
+            # token-claim and sidecar in the game server pods call the api in the release namespace.
             - --internal-api-url=http://{{ .service.name }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ .internal.port }}
             {{- end }}
             {{- with $c.build.nodeSelector }}

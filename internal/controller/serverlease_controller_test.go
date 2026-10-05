@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -166,6 +167,8 @@ var _ = Describe("ServerLease Controller", func() {
 		Expect(gs.Labels).To(HaveKeyWithValue("konventix.match-id", "4711"))
 		Expect(gs.Annotations).To(HaveKeyWithValue(spawnpointv1alpha1.AnnotationLeaseUID, string(lease.UID)))
 		Expect(getGameServer(other).Status.State).To(Equal(agonesv1.GameServerStateReady))
+		expectNoPasswordAnnotation(gs, testLeasePassword)
+		Expect(fmt.Sprintf("%+v", lease.Status)).NotTo(ContainSubstring(testLeasePassword))
 
 		secret := getSecret(ns, st.CredentialsRef)
 		Expect(metav1.IsControlledBy(secret, lease)).To(BeTrue())
@@ -540,6 +543,49 @@ spawnpoint_leases{phase="Released",template="cs2-competitive"} 0
 		expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionFalse, ReasonServerNotReady)
 		expectGameServerGone(gs)
 	})
+
+	It("waits for the RCON password Secret of the GameServer", func() {
+		createTemplate(ns, nil)
+		gs := createFleetGameServer(ns, "gs-a", agonesv1.GameServerStateReady, false)
+		gs.Annotations = map[string]string{spawnpointv1alpha1.AnnotationPublicAddress: testLeaseIP}
+		Expect(k8sClient.Update(ctx, gs)).To(Succeed())
+		lease := createLease(ns, "match-1", 600, nil)
+
+		reconcileLease(r, lease)
+		lease = getLease(lease)
+		cond := expectLeaseCondition(lease, spawnpointv1alpha1.ServerLeaseConditionReady, metav1.ConditionFalse, ReasonWaitingForServer)
+		Expect(cond.Message).To(ContainSubstring("RCON password Secret gs-a-rcon"))
+		Expect(cond.Message).NotTo(ContainSubstring(spawnpointv1alpha1.AnnotationPublicAddress))
+
+		By("a Secret of that name that does not belong to the GameServer is ignored")
+		createRCONSecret(gs, "ffffffffffffffffffffffffffffffff", false)
+		reconcileLease(r, lease)
+		Expect(getLease(lease).Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseAllocating))
+		Expect(k8sClient.Delete(ctx, getSecret(ns, "gs-a-rcon"))).To(Succeed())
+
+		By("the sidecar stored the password")
+		createRCONSecret(getGameServer(gs), testLeasePassword, true)
+		reconcileLease(r, lease)
+		lease = getLease(lease)
+		Expect(lease.Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseReady))
+		Expect(getSecret(ns, lease.Status.CredentialsRef).Data).To(HaveKeyWithValue("rconPassword", []byte(testLeasePassword)))
+		expectNoPasswordAnnotation(getGameServer(gs), testLeasePassword)
+	})
+
+	It("falls back to the password annotation of a GameServer from an older sidecar (migration)", func() {
+		createTemplate(ns, nil)
+		gs := createFleetGameServer(ns, "gs-a", agonesv1.GameServerStateReady, false)
+		gs.Annotations = map[string]string{spawnpointv1alpha1.AnnotationPublicAddress: testLeaseIP}
+		gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword] = testLeasePassword
+		Expect(k8sClient.Update(ctx, gs)).To(Succeed())
+		lease := createLease(ns, "match-1", 600, nil)
+
+		reconcileLease(r, lease)
+		lease = getLease(lease)
+		Expect(lease.Status.Phase).To(Equal(spawnpointv1alpha1.LeasePhaseReady))
+		Expect(getSecret(ns, lease.Status.CredentialsRef).Data).To(HaveKeyWithValue("rconPassword", []byte(testLeasePassword)))
+		expectLeaseNoChange(r, lease)
+	})
 })
 
 func TestAllocationRetry(t *testing.T) {
@@ -593,11 +639,36 @@ func createFleetGameServer(ns, name string, state agonesv1.GameServerState, publ
 	}
 	if published {
 		gs.Annotations[spawnpointv1alpha1.AnnotationPublicAddress] = testLeaseIP
-		gs.Annotations[spawnpointv1alpha1.AnnotationRCONPassword] = testLeasePassword
 		gs.Annotations[spawnpointv1alpha1.AnnotationSDKPublicAddress] = testLeaseIP + ":27015"
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, gs)).To(Succeed())
+	if published {
+		createRCONSecret(gs, testLeasePassword, true)
+	}
 	return gs
+}
+
+// createRCONSecret creates the Secret "<gameserver>-rcon" as the api role's internal endpoint does
+// for the sidecar (spec §7, §9); owned says whether it is controlled by the GameServer.
+func createRCONSecret(gs *agonesv1.GameServer, password string, owned bool) {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: spawnpointv1alpha1.RCONSecretName(gs.Name), Namespace: gs.Namespace},
+		Immutable:  new(true),
+		Data:       map[string][]byte{spawnpointv1alpha1.RCONSecretKey: []byte(password)},
+	}
+	if owned {
+		secret.OwnerReferences = []metav1.OwnerReference{{APIVersion: agonesv1.SchemeGroupVersion.String(), Kind: "GameServer",
+			Name: gs.Name, UID: gs.UID, Controller: new(true)}}
+	}
+	ExpectWithOffset(1, k8sClient.Create(ctx, secret)).To(Succeed())
+}
+
+// expectNoPasswordAnnotation checks that no annotation of the GameServer holds the RCON password
+// (spec §19: it is never an annotation).
+func expectNoPasswordAnnotation(gs *agonesv1.GameServer, password string) {
+	for k, v := range gs.Annotations {
+		ExpectWithOffset(1, v).NotTo(ContainSubstring(password), "annotation %s holds the RCON password", k)
+	}
 }
 
 // withMaxTTL sets the template's maxTTLSeconds (and a defaultTTLSeconds below it).

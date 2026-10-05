@@ -21,8 +21,14 @@ rules:
   - ""
   resources:
   - pods
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
+  - create
   - get
 - apiGroups:
   - agones.dev
