@@ -51,20 +51,9 @@ func (s *InternalServer) ClaimToken(ctx context.Context, req internalgen.ClaimTo
 		audit.Info("Token claim rejected", "result", "game server mismatch")
 		return problem(ctx, ptGameServerMismatch, "token is bound to pod "+id.podName), nil
 	}
-	if prob := s.checkPod(ctx, id, gsName); prob != nil {
+	if _, prob := s.podGameServer(ctx, id, gsName); prob != nil {
 		audit.Info("Token claim rejected", "result", prob.Title)
 		return prob, nil
-	}
-
-	gs := &agonesv1.GameServer{}
-	err := s.APIReader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: gsName}, gs)
-	switch {
-	case apierrors.IsNotFound(err) || (err == nil && !gs.DeletionTimestamp.IsZero()):
-		audit.Info("Token claim rejected", "result", "game server not found")
-		return blankProblem(ctx, http.StatusNotFound, "no GameServer "+gsName), nil
-	case err != nil:
-		s.Log.Error(err, "Reading the GameServer failed", "gameServer", gsName)
-		return unavailable(ctx, "the Kubernetes API is not available"), nil
 	}
 
 	account, token, prob := s.claim(ctx, gsName)
@@ -84,26 +73,39 @@ func (s *InternalServer) ClaimToken(ctx context.Context, req internalgen.ClaimTo
 	}, nil
 }
 
-// checkPod verifies that the token's pod still exists with that UID and belongs to the GameServer
-// (Agones names the pod like its GameServer and sets a controller reference).
-func (s *InternalServer) checkPod(ctx context.Context, id *podIdentity, gsName string) *Problem {
+// podGameServer returns the GameServer gsName after checking that the token's pod still exists with
+// that UID and is controlled by exactly this GameServer: the pod's controller reference must carry
+// the GameServer's UID, not only its name, so a pod of an earlier GameServer of the same name cannot
+// act for the new one (403). A missing or deleting GameServer is 404.
+func (s *InternalServer) podGameServer(ctx context.Context, id *podIdentity, gsName string) (*agonesv1.GameServer, *Problem) {
 	pod := &corev1.Pod{}
 	err := s.APIReader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: id.podName}, pod)
 	switch {
 	case apierrors.IsNotFound(err):
-		return blankProblem(ctx, http.StatusForbidden, "the pod of the token no longer exists")
+		return nil, blankProblem(ctx, http.StatusForbidden, "the pod of the token no longer exists")
 	case err != nil:
 		s.Log.Error(err, "Reading the pod failed", "pod", id.podName)
-		return unavailable(ctx, "the Kubernetes API is not available")
+		return nil, unavailable(ctx, "the Kubernetes API is not available")
 	case string(pod.UID) != id.podUID:
-		return blankProblem(ctx, http.StatusForbidden, "the pod of the token no longer exists")
+		return nil, blankProblem(ctx, http.StatusForbidden, "the pod of the token no longer exists")
 	}
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil || owner.Kind != kindGameServer || !strings.HasPrefix(owner.APIVersion, agonesv1.SchemeGroupVersion.Group+"/") ||
 		owner.Name != gsName {
-		return blankProblem(ctx, http.StatusForbidden, "the pod of the token does not belong to GameServer "+gsName)
+		return nil, blankProblem(ctx, http.StatusForbidden, "the pod of the token does not belong to GameServer "+gsName)
 	}
-	return nil
+	gs := &agonesv1.GameServer{}
+	err = s.APIReader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: gsName}, gs)
+	switch {
+	case apierrors.IsNotFound(err) || (err == nil && !gs.DeletionTimestamp.IsZero()):
+		return nil, blankProblem(ctx, http.StatusNotFound, "no GameServer "+gsName)
+	case err != nil:
+		s.Log.Error(err, "Reading the GameServer failed", "gameServer", gsName)
+		return nil, unavailable(ctx, "the Kubernetes API is not available")
+	case owner.UID != gs.UID:
+		return nil, blankProblem(ctx, http.StatusForbidden, "the pod of the token belongs to an earlier GameServer "+gsName)
+	}
+	return gs, nil
 }
 
 // claim returns the account assigned to the GameServer, assigning a free one if there is none

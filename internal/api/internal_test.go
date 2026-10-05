@@ -551,3 +551,43 @@ func TestClaimTokenReviewUnavailable(t *testing.T) {
 		t.Fatal("no Retry-After")
 	}
 }
+
+// TestPodOfAnEarlierGameServer: a pod whose controller reference names a GameServer that has been
+// replaced by a new one of the same name (other UID) may neither claim a token nor store an RCON
+// password for the new GameServer.
+func TestPodOfAnEarlierGameServer(t *testing.T) {
+	cleanPool(t)
+	h := newInternalHarness(t)
+	pod := createGameServerPod(t, "gs-replaced", testGameServerSA)
+	createPoolAccount(t, "gslt-730-0201", "TOKENREPLACED", spawnpointv1alpha1.SteamAccountPhaseFree, "")
+	token := podToken(t, testGameServerSA, pod, testAudience)
+
+	earlier := &agonesv1.GameServer{}
+	if err := k8s.Get(ctx(), client.ObjectKey{Namespace: testNamespace, Name: pod.Name}, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(ctx(), earlier); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &agonesv1.GameServer{
+		ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: testNamespace},
+		Spec:       earlier.Spec,
+		Status:     agonesv1.GameServerStatus{State: agonesv1.GameServerStateScheduled},
+	}
+	if err := k8s.Create(ctx(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(ctx(), replacement) })
+	if replacement.UID == earlier.UID {
+		t.Fatal("same UID")
+	}
+
+	expectInternal(t, h.claim(token, claimBody(pod.Name)), http.StatusForbidden, "about:blank")
+	if got := getAccount(t, "gslt-730-0201"); got.Status.AssignedTo != "" {
+		t.Fatalf("the pod of the earlier GameServer got the account for the new one")
+	}
+	expectInternal(t, h.storeRCON(token, rconBody(pod.Name, "pwOfTheEarlierPod1234")), http.StatusForbidden, "about:blank")
+	if _, ok := getRCONSecret(t, pod.Name); ok {
+		t.Fatal("the pod of the earlier GameServer stored the new GameServer's RCON password")
+	}
+}
