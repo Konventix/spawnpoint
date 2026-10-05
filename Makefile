@@ -50,6 +50,10 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-api paths="./internal/api/..." output:rbac:artifacts:config=config/rbac/api
 	# The ui role (read-only status page) has its own markers (internal/ui/rbac.go) and Role too.
 	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-ui paths="./internal/ui/..." output:rbac:artifacts:config=config/rbac/ui
+	# ClusterRoles for people, aggregated into the default view/edit/admin roles by the chart
+	# (internal/rbac/{view,edit}, docs/deployment.md "RBAC for people").
+	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-aggregate-view paths="./internal/rbac/view/..." output:rbac:artifacts:config=config/rbac/aggregate/view
+	"$(CONTROLLER_GEN)" rbac:roleName=spawnpoint-aggregate-edit paths="./internal/rbac/edit/..." output:rbac:artifacts:config=config/rbac/aggregate/edit
 	@$(MAKE) --no-print-directory chart-sync
 
 # The Helm chart carries copies of the generated CRDs and RBAC rules (charts/spawnpoint/files/), so
@@ -64,6 +68,8 @@ chart-sync: ## Copy the generated CRDs and RBAC rules into the Helm chart (part 
 	cp config/rbac/role.yaml $(CHART_DIR)/files/rbac/controller-role.yaml
 	cp config/rbac/api/role.yaml $(CHART_DIR)/files/rbac/api-role.yaml
 	cp config/rbac/ui/role.yaml $(CHART_DIR)/files/rbac/ui-role.yaml
+	cp config/rbac/aggregate/view/role.yaml $(CHART_DIR)/files/rbac/aggregate-view-role.yaml
+	cp config/rbac/aggregate/edit/role.yaml $(CHART_DIR)/files/rbac/aggregate-edit-role.yaml
 
 # Kubernetes version of the RKE2 cluster, for kubeconform's schemas.
 CHART_KUBE_VERSION ?= 1.35.0

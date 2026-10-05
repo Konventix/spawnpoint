@@ -79,6 +79,13 @@
         "encoder": {"enum": ["json", "console"]}
       }
     },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aggregateToDefaultRoles": {"type": "boolean"}
+      }
+    },
     "crds": {
       "type": "object",
       "additionalProperties": false,

@@ -1,0 +1,24 @@
+{{- /* RBAC for people (docs/deployment.md "RBAC for people"): ClusterRoles with the
+aggregate-to-view / aggregate-to-edit / aggregate-to-admin labels, so the default view, edit and admin
+ClusterRoles (and with them Rancher's read-only, project member and project owner roles) include the
+Spawnpoint CRDs. The rules come from the generated files (files/rbac/aggregate-*-role.yaml, markers in
+internal/rbac/{view,edit}), never written here. ClusterRoles are cluster-wide like the CRDs, so only
+the release that installs the CRDs renders them (crds.install and rbac.aggregateToDefaultRoles). */ -}}
+{{- if and .Values.rbac.aggregateToDefaultRoles .Values.crds.install }}
+{{- range $r := list (dict "file" "view" "aggregate" (list "view")) (dict "file" "edit" "aggregate" (list "edit" "admin")) }}
+{{- $doc := $.Files.Get (printf "files/rbac/aggregate-%s-role.yaml" $r.file) | fromYaml }}
+{{- if not $doc.rules }}{{- fail (printf "files/rbac/aggregate-%s-role.yaml has no rules; run make manifests" $r.file) }}{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $doc.metadata.name }}
+  labels:
+    {{- include "spawnpoint.labels" $ | nindent 4 }}
+    {{- range $a := $r.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-{{ $a }}: "true"
+    {{- end }}
+rules:
+  {{- toYaml $doc.rules | nindent 2 }}
+{{- end }}
+{{- end }}
