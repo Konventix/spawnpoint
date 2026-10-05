@@ -172,3 +172,76 @@ func TestExecHonoursContext(t *testing.T) {
 		t.Fatalf("Exec took %s despite the context deadline", d)
 	}
 }
+
+func TestExecCapsTheResponse(t *testing.T) {
+	huge := strings.Repeat("x", MaxResponseSize+4096)
+	for _, opts := range []Options{{}, {UseMarker: true}} {
+		addr := startServer(t, &Server{Password: "pw", Handler: func(string) string { return huge }})
+		ctx := testContext(t)
+		c, err := Dial(ctx, addr, "pw", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Exec(ctx, "cvarlist"); !errors.Is(err, ErrResponseTooLarge) {
+			t.Fatalf("err = %v, want ErrResponseTooLarge", err)
+		}
+		if _, err := c.Exec(ctx, "version"); !errors.Is(err, ErrBroken) {
+			t.Fatalf("Exec after an oversized response: err = %v, want ErrBroken", err)
+		}
+		_ = c.Close()
+	}
+}
+
+// TestExecTimeoutWithinAPacket: a server that sends the first packet, then only the size header of
+// the next one and pauses longer than the idle timeout. That is not the end of the response: Exec
+// fails and the client is broken, so the next Exec does not parse the rest as its answer.
+func TestExecTimeoutWithinAPacket(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	const idle = 100 * time.Millisecond
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		auth, err := ReadPacket(conn)
+		if err != nil {
+			return
+		}
+		_ = WritePacket(conn, Packet{ID: auth.ID, Type: TypeResponseValue})
+		_ = WritePacket(conn, Packet{ID: auth.ID, Type: TypeAuthResponse})
+		cmd, err := ReadPacket(conn)
+		if err != nil {
+			return
+		}
+		_ = WritePacket(conn, Packet{ID: cmd.ID, Type: TypeResponseValue, Body: "first part "})
+		var next bytes.Buffer
+		_ = WritePacket(&next, Packet{ID: cmd.ID, Type: TypeResponseValue, Body: "second part"})
+		_, _ = conn.Write(next.Bytes()[:4]) // the size header only
+		select {
+		case <-time.After(4 * idle):
+		case <-done:
+			return
+		}
+		_, _ = conn.Write(next.Bytes()[4:])
+		<-done
+	}()
+	ctx := testContext(t)
+	c, err := Dial(ctx, l.Addr().String(), "pw", Options{IdleTimeout: idle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if out, err := c.Exec(ctx, "status"); err == nil {
+		t.Fatalf("Exec returned %q after a timeout within a packet", out)
+	}
+	if out, err := c.Exec(ctx, "version"); !errors.Is(err, ErrBroken) {
+		t.Fatalf("second Exec = %q, %v, want ErrBroken", out, err)
+	}
+}
