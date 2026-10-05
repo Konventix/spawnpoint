@@ -232,7 +232,7 @@ func newVerifyPod(gb *spawnpointv1alpha1.GameBuild, cfg BuildConfig, snapshotNam
 								StorageClassName: new(cfg.VerifyStorageClass),
 								DataSource: &corev1.TypedLocalObjectReference{
 									APIGroup: new("snapshot.storage.k8s.io"),
-									Kind:     "VolumeSnapshot",
+									Kind:     kindVolumeSnapshot,
 									Name:     snapshotName,
 								},
 								Resources: corev1.VolumeResourceRequirements{

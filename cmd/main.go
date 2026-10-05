@@ -196,6 +196,14 @@ func main() {
 	flag.DurationVar(&leaseRetention, "lease-retention", controller.DefaultLeaseRetention,
 		"How long Expired and Failed ServerLeases are kept after they ended before the controller deletes them. "+
 			"0 keeps them until someone deletes them.")
+	var buildRetentionKeep int
+	var buildRetentionGrace time.Duration
+	flag.IntVar(&buildRetentionKeep, "build-retention-keep", controller.DefaultBuildRetentionKeep,
+		"Verified GameBuilds per game the build retention always keeps (spec §8), on top of the newest build, "+
+			"active and promoted builds and builds GameServers still run. Older Verified and all Failed builds are "+
+			"deleted with their VolumeSnapshot once --build-retention-grace has passed. 0 disables the retention.")
+	flag.DurationVar(&buildRetentionGrace, "build-retention-grace", controller.DefaultBuildRetentionGrace,
+		"How long a finished GameBuild stays after status.finishedAt before the build retention may delete it.")
 	flag.BoolVar(&fleetCfg.FakeServer, "fleet-fake-server", false,
 		"Run the Spawnpoint image as a fake game server (role "+controller.RoleFakeCS2+") in the fleets "+
 			"instead of CS2. Tests and kind only.")
@@ -403,6 +411,10 @@ func main() {
 		setupLog.Error(err, "Invalid fleet configuration")
 		os.Exit(2)
 	}
+	if buildRetentionKeep < 0 || buildRetentionGrace < 0 {
+		setupLog.Info("Invalid build retention: --build-retention-keep and --build-retention-grace must not be negative")
+		os.Exit(2)
+	}
 	if webhookCfg.URL != "" {
 		if webhookCfg.Secret, err = notify.LoadSecret(webhookSecretFile); err != nil {
 			setupLog.Error(err, "Invalid --webhook-secret-file")
@@ -553,6 +565,20 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "gamebuild")
 		os.Exit(1)
 	}
+	if buildRetentionKeep > 0 {
+		if err := (&controller.BuildRetentionReconciler{
+			Client:   mgr.GetClient(),
+			Recorder: mgr.GetEventRecorder("buildretention-controller"),
+			Keep:     buildRetentionKeep,
+			Grace:    buildRetentionGrace,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "buildretention")
+			os.Exit(1)
+		}
+		setupLog.Info("Build retention enabled", "keep", buildRetentionKeep, "grace", buildRetentionGrace)
+	} else {
+		setupLog.Info("Build retention disabled (--build-retention-keep=0)")
+	}
 	if err := (&controller.ServerTemplateReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
@@ -596,7 +622,7 @@ func main() {
 		setupLog.Error(err, "Failed to register Steam account metrics")
 		os.Exit(1)
 	}
-	if err := controller.RegisterTemplateMetrics(mgr.GetClient(), namespace); err != nil {
+	if err := controller.RegisterTemplateMetrics(mgr.GetClient(), namespace, fleetCfg.MaxReplicas); err != nil {
 		setupLog.Error(err, "Failed to register template and build metrics")
 		os.Exit(1)
 	}

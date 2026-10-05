@@ -105,6 +105,7 @@ rules:
   - volumesnapshots
   verbs:
   - create
+  - delete
   - get
   - list
   - watch
@@ -112,8 +113,8 @@ rules:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds
-  - servertemplates
   verbs:
+  - delete
   - get
   - list
   - watch
@@ -144,6 +145,14 @@ rules:
   - get
   - list
   - update
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - servertemplates
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - spawnpoint.sxcs.de

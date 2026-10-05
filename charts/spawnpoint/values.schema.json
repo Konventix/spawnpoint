@@ -106,6 +106,14 @@
         "fleetMaxReplicas": {"type": "integer", "minimum": 1},
         "metallbAddressPool": {"type": "string", "minLength": 1},
         "leaseRetention": {"$ref": "#/definitions/duration"},
+        "buildRetention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keep": {"type": "integer", "minimum": 0},
+            "grace": {"$ref": "#/definitions/duration"}
+          }
+        },
         "build": {
           "type": "object",
           "additionalProperties": false,

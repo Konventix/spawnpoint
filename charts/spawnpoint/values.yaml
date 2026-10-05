@@ -69,6 +69,13 @@ controller:
   fleetMaxReplicas: 40
   metallbAddressPool: gameserver
   leaseRetention: 72h
+  # Build and snapshot retention (spec §8, --build-retention-keep, --build-retention-grace). Kept per
+  # game: the newest build, the `keep` newest Verified builds, every template's active and promoted
+  # build and every build a GameServer still runs. Older Verified and all Failed builds are deleted
+  # with their VolumeSnapshot once `grace` has passed since they finished. keep 0 turns it off.
+  buildRetention:
+    keep: 3
+    grace: 24h
   build:
     # Placement of the build Job's pod (--build-node-selector, --build-tolerations). Empty: the
     # Job never lands on the tainted game server node, builds must not compete with matches.

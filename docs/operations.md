@@ -106,6 +106,22 @@ lands on the tainted game server node, and has resources (`controller.build.reso
 fits its requests; do not add the game server toleration to fix it (incident 2026-10-05: node
 reboot during a build there). Spec §6.3.
 
+### Build retention
+
+The controller deletes old GameBuilds together with their VolumeSnapshot (spec §8 "Retention";
+`controller.buildRetention.keep` 3, `grace` 24h; flags `--build-retention-keep`,
+`--build-retention-grace`). Per game it keeps the newest build (whatever its phase, so a failed newest
+build stays visible to SpawnpointBuildDrift and the version watcher does not create it again), the
+`keep` newest `Verified` builds, every template's `status.activeBuild` and `spec.promotedBuild`, and
+every build a GameServer still runs (label `spawnpoint.sxcs.de/gamebuild` or a clone of its snapshot).
+Of the rest, `Verified` and `Failed` builds go once `grace` has passed since `status.finishedAt`;
+builds in progress never. Each deletion is a `BuildDeleted` event on the GameBuild, a log line
+`Deleted GameBuild by retention` and `spawnpoint_builds_deleted_total`. A snapshot of the same name
+that is not the build's own (annotation `spawnpoint.sxcs.de/gamebuild`) stays. To keep an older build
+for a rollback, promote it on a `manual` template; `keep: 0` turns the retention off. A GameBuild
+deleted by hand leaves its snapshot behind (no owner reference, spec §6.3): delete it with
+`kubectl -n cs2 delete volumesnapshot <name>` once no template uses it.
+
 ## 2. Metrics
 
 Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's
@@ -118,9 +134,11 @@ Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's
 | `spawnpoint_ready_servers` | gauge | `template` | `status.readyReplicas` of the template (its Fleet). |
 | `spawnpoint_allocated_servers` | gauge | `template` | `status.allocatedReplicas`. |
 | `spawnpoint_template_buffer_size` | gauge | `template` | `spec.bufferSize`; 0 means no idle servers by design. |
+| `spawnpoint_template_max_servers` | gauge | `template` | Most servers the template's Fleet may grow to: `maxReplicas` of its FleetAutoscaler (`--fleet-max-replicas`, at least `bufferSize`). |
 | `spawnpoint_build_installed` | gauge | `template`, `game`, `policy` | Steam build ID of `status.activeBuild` (0: none). The ID is the value, so a new build adds no series. |
 | `spawnpoint_build_latest` | gauge | `game` | Highest Steam build ID of all GameBuilds of the game, any phase. |
 | `spawnpoint_builds` | gauge | `game`, `phase` | GameBuilds by phase. |
+| `spawnpoint_builds_deleted_total` | counter | `game`, `phase` | GameBuilds (with their snapshot) the build retention deleted. |
 | `spawnpoint_build_duration_seconds` | histogram | `phase` | Time in `Downloading`, `Snapshotting`, `Verifying` (observed when the build leaves the phase), and `Total` (Job start to Verified). |
 | `spawnpoint_steam_accounts` | gauge | `phase` | SteamServerAccounts by phase (`Pending` = no Steam account yet). |
 | `spawnpoint_steam_api_errors_total` | counter | `method` | Failed Steam Web API calls. |
@@ -259,7 +277,8 @@ A GameBuild went to `Failed` in the last 15 minutes.
 `BuildIDMismatch` = Steam is already further, the version watcher creates the next build),
 `SnapshotReady` (`SnapshotFailed`/`SnapshotTimeout`: Ceph), `Verified` (`VerificationFailed`,
 `ServerExited`, `VerificationTimeout`: the test pod's state is in the message). To retry, delete the
-GameBuild; the version watcher (or you) creates it again.
+GameBuild; the version watcher (or you) creates it again. The build retention deletes older `Failed`
+builds after its grace period (24h), but never the newest build of a game.
 
 ### SpawnpointSteamPoolExhausted
 
