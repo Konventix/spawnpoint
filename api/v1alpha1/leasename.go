@@ -37,3 +37,21 @@ func LeaseNameForIdempotencyKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return LeaseNamePrefix + hex.EncodeToString(sum[:8])
 }
+
+// LeaseFinalizer is the finalizer the lease controller puts on every ServerLease. It deletes the
+// lease's GameServer and credentials Secret before the lease goes away (spec §6.1).
+const LeaseFinalizer = "spawnpoint.sxcs.de/lease-cleanup"
+
+// Keys of the credentials Secret of a ServerLease (spec §5.2, §7).
+const (
+	// CredentialsKeyRCONPassword is the RCON password of the leased server.
+	CredentialsKeyRCONPassword = "rconPassword"
+	// CredentialsKeyServerPassword is the join password of the leased server, empty if it has none.
+	CredentialsKeyServerPassword = "serverPassword"
+)
+
+// CredentialsSecretName returns the name of the credentials Secret of a ServerLease:
+// "<lease>-credentials".
+func CredentialsSecretName(lease string) string {
+	return lease + "-credentials"
+}

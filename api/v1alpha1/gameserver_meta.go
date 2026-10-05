@@ -44,3 +44,13 @@ const (
 	// with.
 	AnnotationSDKPublicAddress = SDKAnnotationPrefix + SDKKeyPublicAddress
 )
+
+// Labels and annotations the lease controller sets on an allocated GameServer (spec §5.2, §6.1).
+const (
+	// LabelLease names the ServerLease a GameServer is allocated to. It is also on the lease's
+	// credentials Secret.
+	LabelLease = "spawnpoint.sxcs.de/lease"
+	// AnnotationLeaseUID holds the metadata.uid of the ServerLease a GameServer is allocated to, so a
+	// new lease that reuses the name of a released one never adopts its predecessor's server.
+	AnnotationLeaseUID = "spawnpoint.sxcs.de/lease-uid"
+)

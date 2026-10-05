@@ -156,6 +156,11 @@ type ServerLeaseStatus struct {
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 
+	// finishedAt is when the lease reached a final phase (Released, Expired or Failed). The
+	// controller deletes Expired and Failed leases once its --lease-retention has passed since then.
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+
 	// notifiedPhase is the last phase delivered to Konventix by webhook with a 2xx answer. While
 	// it differs from phase the reconciler keeps retrying the webhook.
 	// +optional

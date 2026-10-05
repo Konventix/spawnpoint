@@ -228,6 +228,8 @@ DELETE /v1/leases/lease-d74377905d39a64b
   not exist anymore. Both mean "done from your side"; retrying is always safe.
 - A lease released from `Pending`, `Allocating` or `Ready` ends in `Released` and emits
   `lease.released`. Releasing an `Expired` or `Failed` lease only removes the record, no event.
+  Spawnpoint also removes `Expired` and `Failed` records by itself 72 h after they ended (`404`
+  afterwards), so a `404` for a lease you never released is not an error.
 - Afterwards `GET` briefly shows the old phase, then `Released`, then `404`.
 
 ## 5. TTL and renew

@@ -198,6 +198,7 @@ status:
   credentialsRef: lease-d74377905d39a64b-credentials   # Secret
   allocatedAt: "2026-10-04T18:00:00Z"
   expiresAt: "2026-10-04T20:00:00Z"
+  finishedAt: ""                 # Eintritt in Released/Expired/Failed, Basis der Aufbewahrung (6.1)
   notifiedPhase: Ready           # zuletzt erfolgreich per Webhook gemeldete Phase
   observedGeneration: 1
   conditions: \[]                # Allocated, Ready
@@ -221,6 +222,18 @@ Pending -> Allocating -> Ready -> Released
                      \\          \\-> Expired
                       \\-> Failed
 ```
+
+Zusätzlich (M6): `Pending`, `Allocating` und `Ready` gehen beim Löschen nach `Released`; `Pending` geht ohne Template oder bei `ttlSeconds > maxTTLSeconds` direkt nach `Failed`; `Ready` geht nach `Failed`, wenn der GameServer verloren geht (siehe 6.1). `Released`, `Expired` und `Failed` sind Endzustände.
+
+Umsetzung (M6):
+
+* **Finalizer** `spawnpoint.sxcs.de/lease-cleanup`.
+* **GameServer-Markierung:** Die Allokation setzt per `metadata`-Patch der `GameServerAllocation` das Label `spawnpoint.sxcs.de/lease: <lease>` und die Annotation `spawnpoint.sxcs.de/lease-uid: <metadata.uid>` sowie `spec.labels`. Ein GameServer gehört zum Lease, wenn das Label passt, er nicht gelöscht wird und die UID-Annotation passt (oder fehlt). So übernimmt ein neues Lease mit wiederverwendetem Namen nie den GameServer eines freigegebenen Vorgängers.
+* **Credentials-Secret** `<lease>-credentials` (`immutable: true`, Typ `Opaque`, OwnerReference (Controller) auf das Lease, Label `spawnpoint.sxcs.de/lease`). Schlüssel `rconPassword` (aus der GameServer-Annotation `agones.dev/sdk-rcon-password`, Abschnitt 9) und `serverPassword` (vorerst leer). Ein gleichnamiges fremdes Secret wird nie überschrieben (Condition `Ready=False`, Reason `CredentialsConflict`).
+* **Endpoint:** `host` aus der Annotation `spawnpoint.sxcs.de/public-address` des GameServers, `port` 27015, `tvPort` 27020 (dieselben Konstanten wie der Template-Reconciler). `status.build` aus dem Label `spawnpoint.sxcs.de/gamebuild` des GameServers.
+* **Endzustände** (`Released`, `Expired`, `Failed`): `credentialsRef` wird geleert (das Secret ist weg), `gameServerName`, `build`, `endpoint`, `allocatedAt` und `expiresAt` bleiben zur Nachverfolgung (wie im API-Vertrag), `finishedAt` hält den Eintritt in den Endzustand.
+* **Conditions:** `Allocated` (`True`/`Allocated`; `False` mit `Pending`, `NoCapacity`, `Contention`, `GameServerLost`, `Released`, `Expired`, `TemplateNotFound`, `TTLExceedsMax`), `Ready` (`True`/`LeaseReady`; `False` mit `Pending`, `Allocating`, `WaitingForServer`, `CredentialsConflict`, `ServerNotReady`, `GameServerLost`, `Expired`, `Released`, `NoCapacity`, `TemplateNotFound`, `TTLExceedsMax`). Die Reasons stehen in `internal/controller/serverlease_controller.go`.
+* **Kubernetes-Events** am Lease (ohne Credentials): `LeaseReady`, `LeaseRenewed` (neues `expiresAt`), `LeaseExpired`, `LeaseReleased`, `LeaseFailed` und `TTLCapped` (beide `Warning`).
 
 ### 5.3 GameBuild
 
@@ -302,6 +315,24 @@ Invarianten:
 * Zustand nur im CR-Status, nie im Speicher.
 * Status-Updates über die Status-Subresource, mit Konfliktbehandlung (Patch oder Retry).
 * Webhook-Zustellung über den Status: `status.notifiedPhase` hält die zuletzt erfolgreich gemeldete Phase. Weicht sie von `status.phase` ab, sendet der Reconciler das Event erneut (mit Backoff), bis Konventix mit 2xx bestätigt. Es gibt keine eigene Outbox.
+
+Umsetzung (M6, Namen und Reasons siehe 5.2):
+
+* **Ein Durchlauf, mehrere Schritte:** Der Reconciler führt ein Lease innerhalb eines Durchlaufs so weit wie möglich (`Pending` → `Allocating` → `Ready`) und schreibt den Status einmal am Ende (Status-Subresource, Merge-Patch mit `resourceVersion`; bei Konflikt neuer Durchlauf nach 1 s). Aktionen (Allokation, Secret, Löschen) sind so gebaut, dass ein Durchlauf nach verlorenem Status-Update sie erkennt statt wiederholt.
+* **Pending:** Template per Name lesen (bei NotFound im Cache zur Sicherheit direkt von der API). Fehlt es: `Failed` (`TemplateNotFound`). `spec.ttlSeconds > maxTTLSeconds`: `Failed` (`TTLExceedsMax`). Sonst `Allocating`.
+* **Allocating:** Zuerst **live von der API** (nicht aus dem Cache) die GameServer mit dem Lease-Label lesen. Gehört einer zum Lease (5.2), wird er übernommen, ohne neue Allokation. Das schließt die Doppelvergabe aus, auch wenn nach erfolgreicher Allokation das Status-Update scheitert oder der Controller abstürzt: Agones setzt die Labels der `GameServerAllocation` atomar mit dem Wechsel nach `Allocated`. Sonst `GameServerAllocation` (`allocation.agones.dev/v1` über die Kubernetes-API) mit `selectors: [{matchLabels: {agones.dev/fleet: <status.fleetRef des Templates, Rückfall Template-Name>}, gameServerState: Ready}]`, `scheduling: Packed`. Ergebnis `UnAllocated` (Reason `NoCapacity`) oder `Contention` (bzw. API-Fehler 429/503/Timeout, Reason `Contention`): erneuter Versuch per `RequeueAfter`. Die Wartezeit wächst ohne Zustand im Speicher mit der Zeit seit dem Anlegen (ein Viertel davon, 1 s bis 15 s) und endet spätestens an der Frist. Zusätzlich löst jeder GameServer, der im Fleet eines Templates `Ready` wird, die `Allocating`-Leases dieses Templates aus. Frist: `metadata.creationTimestamp + allocationDeadlineSeconds`, danach `Failed` (`NoCapacity`). Ein vorhandener GameServer wird auch nach der Frist noch übernommen.
+* **Allokiert, aber Server noch ohne Daten:** Fehlen am GameServer die Annotation `spawnpoint.sxcs.de/public-address` oder `agones.dev/sdk-rcon-password` (sollte nicht vorkommen, der Sidecar setzt beide vor `Ready`), wartet der Reconciler mit `Ready=False` (`WaitingForServer`) und `RequeueAfter` 2 s höchstens 60 s ab `allocatedAt`, dann GameServer löschen und `Failed` (`ServerNotReady`).
+* **Ready:** `allocatedAt` ist der Zeitpunkt, zu dem der Reconciler den GameServer zuerst gesehen hat (sekundengenau). `expiresAt = allocatedAt + min(spec.ttlSeconds, maxTTLSeconds)`. Event `LeaseReady`, Metrik `spawnpoint_allocation_duration_seconds` (von `creationTimestamp` bis `Ready`). Ein fehlendes Credentials-Secret wird bei jedem Durchlauf in `Ready` neu angelegt.
+* **Renew per kubectl:** Steigt `spec.ttlSeconds`, berechnet der Reconciler `expiresAt` neu (Event `LeaseRenewed`) und plant den Ablauf um. Liegt der Wert über `maxTTLSeconds` des Templates (die REST-API lehnt das mit 422 ab, `kubectl` nicht), kappt der Reconciler `expiresAt` auf `allocatedAt + maxTTLSeconds` und meldet `TTLCapped` (Event, Meldung der Condition `Ready`). Ohne Template gibt es keine Kappung.
+* **Ablauf:** `RequeueAfter` bis `expiresAt`. Danach GameServer und Secret löschen, `Expired`, Event `LeaseExpired`. Der Fleet ersetzt den GameServer durch einen frischen.
+* **GameServer verloren** (in `Ready` gelöscht, im Löschen, oder Zustand `Unhealthy`, `Shutdown` oder `Error`, z. B. Node-Ausfall oder Handlöschung): GameServer (falls noch da) und Secret löschen, `Failed` (`GameServerLost`), Event `LeaseFailed`. Kein automatischer Ersatz: Der Verbraucher hat sich mit genau diesem Server verbunden und muss neu anfordern. Vor der Entscheidung bestätigt ein Lesen direkt von der API, dass der GameServer wirklich fehlt.
+* **Release (Löschen des Leases):** Der Finalizer setzt aus `Pending`, `Allocating` oder `Ready` zuerst den Status `Released` (Event `LeaseReleased`), löscht dann alle GameServer des Leases (Live-Liste über das Label, damit auch einer aus einer nicht protokollierten Allokation erfasst wird) und das Secret und entfernt den Finalizer. Er wartet nicht, bis der GameServer ganz verschwunden ist (Agones räumt den Pod ab, der Fleet legt einen frischen Klon an). `Released` ist deshalb nur kurz sichtbar (vom Status-Update bis zum Entfernen des Finalizers im selben Durchlauf), passend zu 7 („kurz noch die alte Phase, dann `Released`, nach dem Aufräumen 404“). Aus `Expired` oder `Failed` nur aufräumen, ohne Statuswechsel und ohne Event. M7 kann das Entfernen des Finalizers zurückhalten, bis `notifiedPhase` `Released` erreicht hat.
+* **Endzustände** (`Expired`, `Failed`) ändern sich nicht mehr. Beim Eintritt in `Released`, `Expired` oder `Failed` setzt der Reconciler `status.finishedAt`.
+* **Aufbewahrung beendeter Leases** (05.10.2026): Leases in `Expired` oder `Failed` löscht der Reconciler selbst, sobald `--lease-retention` (Default `72h`, `0` schaltet das Löschen ab) seit `status.finishedAt` vergangen ist; bis dahin `RequeueAfter` bis zu diesem Zeitpunkt. Das Löschen läuft wie ein DELETE über den Finalizer (nur aufräumen, kein Event außer dem Log). Fehlt `finishedAt` an einem alten Endzustand, setzt der Reconciler es einmalig auf den aktuellen Zeitpunkt. `Released` braucht keine Aufbewahrung: Ein Lease ist nur während seines Löschens `Released` und verschwindet mit dem Entfernen des Finalizers. Ohne Ablauf der Frist ist der Durchlauf in einem Endzustand ein No-op.
+* **Watches:** ServerLeases, GameServer mit Label `spawnpoint.sxcs.de/lease` (Zustandswechsel des eigenen Servers) und GameServer, die im Fleet eines Templates `Ready` werden (wecken wartende Leases). Secrets werden nicht beobachtet; der Controller liest sie direkt von der API und braucht dafür nur `get`, `create` und `delete`.
+* **RBAC:** `serverleases` get/list/watch/update/delete, `serverleases/status` patch, `serverleases/finalizers` update, `servertemplates` get, `gameservers` get/list/watch/delete, `gameserverallocations` create, `secrets` get/create/delete, `events` create/patch.
+* **Metriken:** `spawnpoint_leases{phase,template}` (Gauge, beim Abruf aus dem Cache gezählt, kein Zustand im Speicher; Leases ohne Phase zählen als `Pending`) und `spawnpoint_allocation_duration_seconds{template}` (Histogramm, Buckets 1 s bis 600 s).
+* **Allokator als Schnittstelle:** Die echte Umsetzung legt `GameServerAllocation`s an. envtest hat den Agones-Aggregated-API-Server nicht; die Tests nutzen einen Fake, der wie Agones einen `Ready`-GameServer des Fleets markiert. `make kind-lease-smoke` prüft die echte Allokation.
 
 ### 6.2 Template-Reconciler
 
@@ -634,7 +665,7 @@ Das Update ist das größte Risiko und kommt deshalb vor der Lease-API.
 |M3|`GameBuild`-CRD, Build-Controller, Versionswächter|Automatischer Build bis `Snapshotting`|
 |M4|Verifikation per Test-Pod (RCON `version`)|`Verified`/`Failed` zuverlässig|
 |M5|`ServerTemplate`-CRD und Template-Reconciler (Fleet, buildPolicy)|Fleet folgt dem aktiven Build. Vorgezogen aus M9 als PoC: Sidecar (SDK, RCON-`status`, `Ready`), RCON-Passwort per initContainer, Service pro GameServer (Abschnitte 6.2, 9). `make kind-template-smoke` prüft Fleet, `Ready` per Sidecar, MetalLB-IP und Rollout auf einen neuen Build|
-|M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar|
+|M6|`ServerLease`-CRD und Lease-Reconciler (Allokation, TTL, Release)|Leases über `kubectl` nutzbar. `make kind-lease-smoke` prüft echte `GameServerAllocation`, Endpoint (MetalLB-IP), RCON-Login mit dem Credentials-Secret, Renew, Release, Ablauf und Aufbewahrung|
 |M7|API-Fassade, Auth, Webhooks, SSE|Lease über REST anfordern|
 |M8|`SteamServerAccount`-CRD, Token-Pool-Reconciler, interner Claim-Endpunkt, initContainer|Jeder Server startet mit eigenem, automatisch erzeugtem GSLT|
 |M9|Sidecar (SDK, RCON-Check, Credentials)|Server meldet `Ready` erst, wenn er spielbar ist|
@@ -724,6 +755,7 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~Fehlende Lese-Endpunkte~~ (05.10.2026): `GET /v1/leases` (Filter `label`, `phase`, optionale Paginierung mit `limit`/`continue`) und `GET /v1/builds/{name}` (Abschnitt 7, API-Vertrag 0.2.0).
 * ~~Autorisierung~~ (05.10.2026): Scopes im Authentik-JWT, `spawnpoint:leases`, `spawnpoint:credentials`, `spawnpoint:builds`, fehlender Scope 403 `insufficient-scope` (Abschnitt 7 und 12). Authentik ist einziger Aussteller, Spawnpoint prüft lokal per JWKS.
 * ~~API-Erreichbarkeit~~ (05.10.2026): `http://spawnpoint-api.cs2.svc.cluster.local`, nur clusterintern; im OpenAPI-Vertrag zusätzlich ein lokaler Prism-Mock als Server.
+* ~~Aufräumen beendeter Leases~~ (05.10.2026): `Expired` und `Failed` löscht der Lease-Reconciler 72 h nach `status.finishedAt` (Flag `--lease-retention`, `0` schaltet ab; Abschnitt 6.1). Bis dahin bleiben sie für Resync und Diagnose sichtbar.
 
 Offen:
 
@@ -734,7 +766,6 @@ Offen:
 5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
 6. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Klären, ob ein Login mit dem Vereinskonto Delta-Updates ermöglicht (spart Download und Platz), oder dauerhaft Vollinstallation (rund 9 min) nutzen.
 7. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).
-8. **Aufräumen beendeter Leases:** `Expired` und `Failed` bleiben als CR bis zum DELETE. Automatische Löschung nach einer Frist?
-9. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
-10. **Guaranteed QoS der Fleet-Pods:** Der Agones-SDK-Sidecar hat per Default nur einen CPU-Request (`agones.image.sdk.*` im Helm-Chart). Für Guaranteed QoS und exklusive Kerne (Abschnitt 10) müssen dort Requests gleich Limits gesetzt werden (Fleet-Bundle von Agones).
-11. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
+8. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
+9. **Guaranteed QoS der Fleet-Pods:** Der Agones-SDK-Sidecar hat per Default nur einen CPU-Request (`agones.image.sdk.*` im Helm-Chart). Für Guaranteed QoS und exklusive Kerne (Abschnitt 10) müssen dort Requests gleich Limits gesetzt werden (Fleet-Bundle von Agones).
+10. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.

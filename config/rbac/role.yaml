@@ -60,10 +60,17 @@ rules:
   resources:
   - gameservers
   verbs:
+  - delete
   - get
   - list
   - patch
   - watch
+- apiGroups:
+  - allocation.agones.dev
+  resources:
+  - gameserverallocations
+  verbs:
+  - create
 - apiGroups:
   - autoscaling.agones.dev
   resources:
@@ -113,6 +120,7 @@ rules:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds/finalizers
+  - serverleases/finalizers
   - servertemplates/finalizers
   verbs:
   - update
@@ -120,6 +128,17 @@ rules:
   - spawnpoint.sxcs.de
   resources:
   - gamebuilds/status
+  - serverleases/status
   - servertemplates/status
   verbs:
   - patch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - serverleases
+  verbs:
+  - delete
+  - get
+  - list
+  - update
+  - watch
