@@ -38,7 +38,8 @@ It maps onto `ServerProvider` like this:
 | `release(lease)` | `DELETE /v1/leases/{id}` |
 
 **Status.** The contract is versioned and stable enough to build against; the server is
-implemented (M7) but not deployed yet. Pin the git tag `api-v0.2.1` of this repository (0.2.1
+implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
+namespace `cs2-dev` first. Pin the git tag `api-v0.2.1` of this repository for the contract (0.2.1
 only bounds the webhook retries, see section 6; no schema change against 0.2.0) and develop
 against a mock (below).
 Breaking changes bump the contract version and get a new tag.
@@ -82,25 +83,44 @@ Authentik's token endpoint and sends the access token as `Authorization: Bearer 
 `exp`); Authentik never calls Spawnpoint, and Spawnpoint never calls Konventix for auth.
 
 ```http
-POST https://<authentik>/application/o/token/
+POST https://idp.sxcs.de/application/o/token/
 Content-Type: application/x-www-form-urlencoded
 
-grant_type=client_credentials&client_id=<client id>&...&scope=spawnpoint:leases spawnpoint:credentials
+grant_type=client_credentials&client_id=uGq5BGQNR6DRejYJo92Sxoz1zeEjW13rA2aqeSML
+&username=spawnpoint-konventix&password=<app password token>
+&scope=spawnpoint:leases spawnpoint:credentials
 ```
+
+Authentik setup (done, 2026-10-05):
+
+| | |
+|---|---|
+| Token endpoint | `https://idp.sxcs.de/application/o/token/` |
+| Issuer (`iss`) | `https://idp.sxcs.de/application/o/spawnpoint/` |
+| Client id = audience (`aud`) | `uGq5BGQNR6DRejYJo92Sxoz1zeEjW13rA2aqeSML` (not secret) |
+| Credential | Authentik service account `spawnpoint-konventix` and its app password token (Authentik ties client credentials to a service account: send `username` + `password` as above) |
+| Signing | RS256 |
+| Credentials in OpenBAO | `kv/rke2/prod/workloads/konventix/spawnpoint`, fields `client_id`, `username`, `password` — readable by Konventix's ESO identity (`workloads/konventix/*`) |
 
 - Scopes Konventix needs: `spawnpoint:leases` (templates, capacity, builds, all lease operations,
   SSE) and `spawnpoint:credentials` (`GET /v1/leases/{id}/credentials`). Not `spawnpoint:builds`
   (promote is an operator action, see section 10).
-- The token's `aud` must be the client id of the Spawnpoint provider in Authentik. The exact
-  Authentik setup (who creates the client, which credential type) is still to be agreed (section 11).
+- The token's `aud` is the client id above; Spawnpoint rejects tokens for any other audience.
 - Cache the token and reuse it until shortly before `expires_in` runs out (e.g. 60 s early), then
   fetch a new one. On a `401` fetch a new token once and retry; a second `401` is a config error.
 - `403` with type `.../insufficient-scope` means your token lacks the scope named in the
   `WWW-Authenticate` header. That is a configuration problem, do not retry.
 
-**Base URL.** `http://spawnpoint-api.cs2.svc.cluster.local` (in-cluster only, no ingress; Konventix
-runs in the same cluster in namespace `konventix`). Make it configurable, locally it is
-`http://localhost:4010`.
+**Base URL** (in-cluster only, no ingress; make it configurable):
+
+| Instance | Base URL |
+|---|---|
+| Production (namespace `cs2`, the LAN) | `http://spawnpoint-api.cs2.svc.cluster.local` |
+| Development (namespace `cs2-dev`, first rollout) | `http://spawnpoint-api.cs2-dev.svc.cluster.local` |
+| Local mock (Prism) | `http://localhost:4010` |
+
+A NetworkPolicy lets only pods in namespace `konventix` reach the API. The staging instance
+(`konventix-sund-xplosion-stage`) is not allowed; tell the Spawnpoint side if it needs access.
 
 ## 4. The match flow
 
@@ -259,7 +279,7 @@ Content-Type: application/json
 
 ## 6. Webhooks
 
-Konventix exposes one HTTP endpoint (in-cluster, URL to be agreed), Spawnpoint `POST`s every event
+Konventix exposes one HTTP endpoint (in-cluster; you choose the path and tell the Spawnpoint side the full Service URL), Spawnpoint `POST`s every event
 there. It is also described as `x-webhooks` in the contract.
 
 ```http
@@ -279,7 +299,8 @@ Receiving:
 1. Verify the signature over the **raw** body before parsing: `sha256=` + lowercase hex
    HMAC-SHA256 with the shared secret, compared in constant time
    (`hash_equals('sha256='.hash_hmac('sha256', $raw, $secret), $header)`). The secret lives in
-   OpenBAO (path to be agreed). Invalid signature: `401`, do not process.
+   OpenBAO at `kv/rke2/prod/workloads/spawnpoint/webhook`, field `hmac` (readable by Konventix's
+   ESO identity; Spawnpoint reads the same path). Invalid signature: `401`, do not process.
 2. Deduplicate by `X-Spawnpoint-Event-Id` (same as `id` in the body), e.g. a unique index on a
    processed-events table. Duplicates still get `2xx`.
 3. Respond `2xx` fast (well under the 10 s timeout) and process asynchronously (queue a job).
@@ -383,12 +404,15 @@ after a Valve update, that is the likely cause.
 
 ## 11. To agree with the Spawnpoint side
 
-- Webhook URL (Konventix service path in namespace `konventix`) and the OpenBAO path of the HMAC
-  secret.
-- Authentik client setup: who creates the client for Konventix, which credential type, scope
-  mappings for `spawnpoint:leases` and `spawnpoint:credentials`, the expected `aud`.
+Settled (2026-10-05): Authentik client and scopes (section 3), OpenBAO path of the HMAC secret
+(section 6), base URLs (section 3).
+
+Still open:
+
+- The webhook URL (Konventix Service URL and path in namespace `konventix`).
 - Whether Konventix wants to set a server password per match (today the server's password is
   only read via `credentials`; there is no request field for it).
 - Which labels Konventix sets (beyond `konventix.match-id`) and the Idempotency-Key format
   (proposal: `konventix-match-<match id>`).
-- Template names and TTLs per match type.
+- Template names and TTLs per match type. Proposal: one template `cs2-competitive` with
+  `defaultTTLSeconds` 7200 and `maxTTLSeconds` 21600 (spec §5.1).
