@@ -1,0 +1,10 @@
+# Version watcher CronJob (spec §6.4). Standalone, not part of config/default: it runs in the game
+# server namespace (cs2), where the GameBuilds live, while the manager has its own namespace.
+# Set the Spawnpoint image like for the manager: kustomize edit set image controller=<img>.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cs2
+namePrefix: spawnpoint-
+resources:
+  - rbac.yaml
+  - cronjob.yaml

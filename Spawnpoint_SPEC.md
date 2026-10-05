@@ -240,6 +240,10 @@ status:
 
 Validierung: `game` ist ein Enum (derzeit nur `cs2`), `steamAppId` ist positiv (cs2 = 730), `branch` hat den Default `public` und ist ein einfacher Bezeichner (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, höchstens 63 Zeichen), `buildId` besteht nur aus Ziffern (1 bis 20 Zeichen). Ein Build ist genau ein Steam-Build, deshalb ist die gesamte `spec` unveränderlich (CEL `self == oldSelf`). Für einen anderen Build wird ein neues `GameBuild` angelegt. Der Objektname ist `<game>-<buildid>`.
 
+Kind-Ressourcen: Build-Job `<name>-build` (Namen über 57 Zeichen werden gekürzt und mit einem Hash ergänzt, damit der Job-Name als Label-Wert höchstens 63 Zeichen hat), VolumeSnapshot `<name>`. Beide tragen das Label `spawnpoint.sxcs.de/gamebuild: <name>`.
+
+Condition-Reasons (Auswahl): `Downloaded` mit `WaitingForGoldenPVC`, `GoldenPVCMissing`, `JobRunning`, `JobSucceeded`, `JobFailed`, `BuildIDMismatch`; `SnapshotReady` mit `WaitingForBuildPod`, `SnapshotPending`, `SnapshotReadyToUse`, `SnapshotFailed`, `SnapshotTimeout`, `SnapshotConflict`; `Verified` mit `VerificationPending` (bis M4).
+
 ### 5.4 SteamServerAccount
 
 Ein Steam-Game-Server-Account mit GSLT. Spawnpoint erzeugt und verwaltet diese Accounts selbst über die Steam Web API.
@@ -303,19 +307,38 @@ Invarianten:
 
 ### 6.3 Build-Controller
 
-1. Neues `GameBuild`: Phase `Downloading`, Job starten (steamcmd `+login anonymous +app\_update 730 validate` auf das Basis-PVC).
-2. Job erfolgreich: Phase `Snapshotting`, `VolumeSnapshot` des Basis-PVC anlegen, auf `readyToUse` warten.
-3. Phase `Verifying`: Test-GameServer aus dem Snapshot starten (eigener Mini-Fleet oder einzelner GameServer, nicht im produktiven Fleet). Bestanden, wenn der GameServer `Ready` meldet und RCON `version` antwortet.
-4. Test-GameServer löschen, Phase `Verified` oder `Failed`, Event `build.verified` bzw. `build.failed`.
-5. Es läuft immer nur ein Build-Job gleichzeitig (Basis-PVC ist RWO).
+1. Neues `GameBuild`: Phase `Pending`. Der Build-Job startet erst, wenn das Basis-PVC frei ist (RWO, immer nur ein Build-Job gleichzeitig): kein anderes `GameBuild` in `Downloading` oder `Snapshotting`, kein unbeendeter Build-Job eines anderen Builds und kein älteres `GameBuild` in `Pending` (Reihenfolge: `creationTimestamp`, dann Name). Bis dahin `RequeueAfter`, Condition `Downloaded=False` mit Reason `WaitingForGoldenPVC` und dem blockierenden Build in der Meldung. Fehlt das Basis-PVC: Reason `GoldenPVCMissing`.
+2. Phase `Downloading`: Job `<name>-build` mit OwnerReference auf das GameBuild, `backoffLimit: 2`, `activeDeadlineSeconds` aus `--build-job-deadline`, Pod mit uid/gid/fsGroup 1000, ohne ServiceAccount-Token, nodeSelector und Tolerations aus der Konfiguration. Der Container führt `steamcmd +login anonymous +app_update <steamAppId> -beta <branch> validate` auf dem Basis-PVC aus und vergleicht danach `buildid` in `steamapps/appmanifest_<steamAppId>.acf` mit `spec.buildId`. Weicht sie ab (Steam ist inzwischen weiter), endet er mit Exit-Code 3 und einer Termination-Message; eine `podFailurePolicy` lässt den Job dann ohne Wiederholung scheitern. Das GameBuild geht auf `Failed` mit Reason `BuildIDMismatch`, andere Job-Fehler mit `JobFailed`.
+3. Job erfolgreich: `Downloaded=True`, Phase `Snapshotting`. Der Controller löscht die beendeten Pods des Jobs und wartet, bis sie verschwunden sind. Erst dann ist das Volume sicher ausgehängt (der Kubelet gibt das Pod-Objekt erst nach dem Unmount frei). Der Job selbst bleibt als Nachweis stehen. Dann `VolumeSnapshot` `<name>` des Basis-PVC mit der konfigurierten Klasse anlegen, auf `readyToUse` warten (`SnapshotReady=True`, `status.snapshotName`), Phase `Verifying`. `status.error` am Snapshot oder Überschreitung von `--snapshot-timeout`: `Failed`.
+4. Phase `Verifying` (M4): Test-GameServer aus dem Snapshot starten (eigener Mini-Fleet oder einzelner GameServer, nicht im produktiven Fleet). Bestanden, wenn der GameServer `Ready` meldet und RCON `version` antwortet.
+5. Test-GameServer löschen, Phase `Verified` oder `Failed`, Event `build.verified` bzw. `build.failed`.
+
+`startedAt` wird beim Anlegen des Jobs gesetzt, `finishedAt` bei `Verified` oder `Failed`. Kubernetes-Events (nicht die Webhooks aus Abschnitt 7): `BuildJobCreated`, `Downloaded`, `SnapshotCreated`, `SnapshotReady`, `BuildFailed`.
+
+Snapshot-Besitz: Der VolumeSnapshot bekommt **keine** OwnerReference auf das GameBuild, nur das Label. Das Löschen eines GameBuilds löscht damit nicht den Snapshot, von dem noch Klone laufender Server stammen können (Verhalten von ceph-csi offen, Abschnitt 19). Snapshots löscht später die Retention, bis dahin der Betreiber. Ein neu angelegtes GameBuild gleichen Namens übernimmt einen vorhandenen Snapshot mit passendem Label und Quell-PVC; ein fremder Snapshot gleichen Namens führt zu `Failed` (Reason `SnapshotConflict`). Der Controller setzt keinen Finalizer: den Job räumt die Garbage-Collection über die OwnerReference ab.
+
+Konfiguration (Flags der Rolle `controller`, Defaults für das RKE2-Cluster):
+
+|Flag|Default|Zweck|
+|-|-|-|
+|`--namespace`|`cs2`|Namespace der CRs, des Basis-PVC, der Jobs und Snapshots. Der Manager cacht nur diesen Namespace.|
+|`--golden-pvc`|`cs2-golden`|Basis-PVC|
+|`--volume-snapshot-class`|`csi-rbd-snap`|Klasse der Build-Snapshots|
+|`--steamcmd-image`|`docker.io/joedwards32/cs2@sha256:f7f5…0cd6`|Image des Build-Jobs (per Digest)|
+|`--build-download-script`|leer|Ersetzt den steamcmd-Aufruf (Shell-Snippet), nur für Tests und kind. Die Build-ID-Prüfung läuft immer.|
+|`--build-node-selector`|leer|`key=value,…` für den Build-Pod|
+|`--build-tolerations`|`sxcs.de/workload=gameserver:NoSchedule`|`key[=value]:Effect,…` für den Build-Pod|
+|`--build-job-deadline`|`3h`|`activeDeadlineSeconds` des Jobs|
+|`--snapshot-timeout`|`30m`|Höchstdauer bis `readyToUse`|
 
 ### 6.4 Versionswächter
 
-* CronJob, z. B. alle 5 Minuten.
-* Liest die aktuelle Build-ID: `steamcmd +login anonymous +app\_info\_update 1 +app\_info\_print 730 +quit`, Branch `public`.
-* Legt ein `GameBuild` an, wenn die Build-ID neu ist. Idempotent über den Namen `cs2-<buildid>`.
+* CronJob `spawnpoint-version-watcher` alle 5 Minuten (`concurrencyPolicy: Forbid`), Manifest unter `config/version-watcher/`.
+* Ein initContainer mit dem gepinnten `joedwards32/cs2`-Image schreibt die Ausgabe von `steamcmd +login anonymous +app_info_update 1 +app_info_print 730 +quit` in ein `emptyDir`.
+* Der Hauptcontainer ist das Spawnpoint-Image in der Rolle `--role=version-watcher` (`--app-info-file`, `--game`, `--app-id`, `--branch`, `--namespace`). Er parst die KeyValues-Ausgabe (`"730"` → `depots` → `branches` → `<branch>` → `buildid`) und legt `GameBuild` `cs2-<buildid>` an. Idempotent über den Namen, `AlreadyExists` gilt als Erfolg. Fehlt Branch oder Build-ID, endet der Lauf mit Fehler und legt nichts an.
+* Eigenes ServiceAccount, Role nur `get` und `create` auf `gamebuilds` im Namespace `cs2`.
 * Alternative Quelle zum Prüfen: Steam Web API `ISteamApps/UpToDateCheck` mit der Version aus `steam.inf` (Zuverlässigkeit für CS2 offen).
-* Metrik: installierter Build gegenüber aktuellem Build.
+* Metrik: installierter Build gegenüber aktuellem Build. `spawnpoint_build_latest` ist noch offen (TODO): Der CronJob-Pod lebt zu kurz für einen Scrape, die Metrik soll später der Controller aus dem neuesten `GameBuild` ableiten.
 
 ### 6.5 Token-Pool-Reconciler (SteamServerAccount)
 
@@ -614,7 +637,7 @@ Offen:
 2. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
 3. **UpToDateCheck:** Liefert die Steam Web API für CS2 verlässliche Ergebnisse, oder nur steamcmd `app\_info\_print` verwenden?
 4. **Dev-Umgebung:** Es gibt keinen Dev-Namespace mit eng begrenztem kubeconfig. Bis dahin arbeitet der Agent nur gegen kind (Regel 11).
-5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention).
+5. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
 6. **Delta-Update-Dauer:** Bisher nur die Erstinstallation gemessen (Updater-Job 16 min).
 7. **Event-IDs bei wiederverwendetem Idempotency-Key:** Wird ein Key nach vollständiger Freigabe erneut verwendet, entstehen dieselbe Lease-ID und dieselben Event-IDs, Konventix würde das neue `lease.ready` deduplizieren. Optionen: `metadata.uid` in den Hash aufnehmen oder Wiederverwendung verbieten.
 8. **`notifiedPhase` für GameBuild:** `build.*`-Webhooks brauchen denselben Zustellzustand wie Leases (Abschnitt 5.3 ergänzen).

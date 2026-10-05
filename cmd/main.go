@@ -17,18 +17,23 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -36,6 +41,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -48,6 +55,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(spawnpointv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(snapshotv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -81,6 +89,37 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	var role, namespace string
+	flag.StringVar(&role, "role", roleController,
+		"What this process runs: "+roleController+" (the manager) or "+roleVersionWatcher+" (one version check, spec §6.4).")
+	flag.StringVar(&namespace, "namespace", controller.DefaultNamespace,
+		"Namespace of the Spawnpoint resources, the golden PVC, build Jobs and snapshots. "+
+			"The manager caches only this namespace.")
+	var buildCfg controller.BuildConfig
+	var buildNodeSelector, buildTolerations string
+	flag.StringVar(&buildCfg.GoldenPVC, "golden-pvc", controller.DefaultGoldenPVC, "Golden PVC the build Job updates.")
+	flag.StringVar(&buildCfg.VolumeSnapshotClass, "volume-snapshot-class", controller.DefaultVolumeSnapshotClass,
+		"VolumeSnapshotClass of the build snapshots.")
+	flag.StringVar(&buildCfg.SteamCMDImage, "steamcmd-image", controller.DefaultSteamCMDImage,
+		"Image of the build Job, pinned by digest or tag.")
+	flag.StringVar(&buildCfg.DownloadScript, "build-download-script", "",
+		"Shell snippet that replaces the steamcmd download in the build Job (tests and kind only). "+
+			"The buildid check always runs afterwards.")
+	flag.StringVar(&buildNodeSelector, "build-node-selector", "", "Node selector of the build pod: key=value,...")
+	flag.StringVar(&buildTolerations, "build-tolerations", controller.DefaultBuildTolerations,
+		"Tolerations of the build pod: key[=value][:Effect],...")
+	flag.DurationVar(&buildCfg.JobDeadline, "build-job-deadline", controller.DefaultBuildJobDeadline,
+		"activeDeadlineSeconds of the build Job.")
+	flag.DurationVar(&buildCfg.SnapshotTimeout, "snapshot-timeout", controller.DefaultSnapshotTimeout,
+		"How long a build snapshot may take to become ready before the build fails.")
+	var watchOpts versionwatch.Options
+	var appID int
+	var game string
+	flag.StringVar(&watchOpts.AppInfoFile, "app-info-file", "",
+		"Version watcher: file with the output of steamcmd +app_info_print <app-id>.")
+	flag.StringVar(&game, "game", string(spawnpointv1alpha1.GameCS2), "Version watcher: game of the GameBuild.")
+	flag.IntVar(&appID, "app-id", 730, "Version watcher: Steam app ID.")
+	flag.StringVar(&watchOpts.Branch, "branch", "public", "Version watcher: Steam branch to follow.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -88,6 +127,32 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	switch role {
+	case roleController:
+	case roleVersionWatcher:
+		watchOpts.Namespace = namespace
+		watchOpts.Game = spawnpointv1alpha1.Game(game)
+		watchOpts.AppID = int32(appID) //nolint:gosec // Steam app IDs are small positive numbers
+		os.Exit(runVersionWatcher(watchOpts))
+	default:
+		setupLog.Info("Unknown role", "role", role)
+		os.Exit(2)
+	}
+
+	var err error
+	if buildCfg.NodeSelector, err = controller.ParseNodeSelector(buildNodeSelector); err != nil {
+		setupLog.Error(err, "Invalid --build-node-selector")
+		os.Exit(2)
+	}
+	if buildCfg.Tolerations, err = controller.ParseTolerations(buildTolerations); err != nil {
+		setupLog.Error(err, "Invalid --build-tolerations")
+		os.Exit(2)
+	}
+	if err := buildCfg.Validate(); err != nil {
+		setupLog.Error(err, "Invalid build configuration")
+		os.Exit(2)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -162,8 +227,10 @@ func main() {
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "f059856e.sxcs.de",
+		// All Spawnpoint resources live in one namespace (spec §5).
+		Cache:            cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		LeaderElection:   enableLeaderElection,
+		LeaderElectionID: "f059856e.sxcs.de",
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -181,6 +248,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := (&controller.GameBuildReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorder("gamebuild-controller"),
+		Config:    buildCfg,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "gamebuild")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -197,4 +274,26 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+const (
+	roleController     = "controller"
+	roleVersionWatcher = "version-watcher"
+)
+
+// runVersionWatcher runs one version check (spec §6.4) and returns the process exit code.
+func runVersionWatcher(o versionwatch.Options) int {
+	log := ctrl.Log.WithName("version-watcher")
+	c, err := client.New(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
+	if err != nil {
+		log.Error(err, "Failed to create client")
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(ctrl.LoggerInto(context.Background(), log), time.Minute)
+	defer cancel()
+	if err := versionwatch.Run(ctx, c, o); err != nil {
+		log.Error(err, "Version check failed")
+		return 1
+	}
+	return 0
 }

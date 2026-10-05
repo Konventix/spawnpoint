@@ -1,11 +1,64 @@
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  labels:
-    app.kubernetes.io/name: spawnpoint
-    app.kubernetes.io/managed-by: kustomize
   name: manager-role
 rules:
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "list", "watch"]
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - delete
+  - list
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshots
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - spawnpoint.sxcs.de
+  resources:
+  - gamebuilds/status
+  verbs:
+  - patch

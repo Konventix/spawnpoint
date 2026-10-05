@@ -1,0 +1,162 @@
+Redirecting stderr to '/home/steam/Steam/logs/stderr.txt'
+Logging directory: '/home/steam/Steam/logs'
+[  0%] Checking for available updates...
+[----] Verifying installation...
+UpdateUI: skip show logoSteam Console Client (c) Valve Corporation - version 1759347520
+-- type 'quit' to exit --
+Loading Steam API...OK
+
+Connecting anonymously to Steam Public...OK
+Waiting for client config...OK
+Waiting for user info...OK
+AppID : 730, change number : 30588214/0, last change : Fri Oct  2 18:14:21 2026
+"730"
+{
+	"common"
+	{
+		"name"		"Counter-Strike 2"
+		"type"		"Game"
+		"parent"		"0"
+		"oslist"		"windows,linux"
+		"osarch"		""
+		"icon"		"8dbc71957312bbd3baea65848b545be9eae2a355"
+		"logo"		"d0595ff02f5c79fd19b06f4d6165c3fda2372820"
+		"metacritic_name"		"Counter-Strike: Global Offensive"
+		"controller_support"		"partial"
+		"gameid"		"730"
+		"releasestate"		"released"
+		"supported_languages"
+		{
+			"english"
+			{
+				"supported"		"true"
+				"full_audio"		"true"
+				"subtitles"		"true"
+			}
+			"german"
+			{
+				"supported"		"true"
+			}
+		}
+		"category"
+		{
+			"category_1"		"1"
+			"category_8"		"1"
+		}
+	}
+	"extended"
+	{
+		"developer"		"Valve"
+		"homepage"		"http://counter-strike.net/"
+		"gamedir"		"csgo"
+		"listofdlc"		"2678630,2678631"
+	}
+	"config"
+	{
+		"contenttype"		"3"
+		"installdir"		"Counter-Strike Global Offensive"
+		"launch"
+		{
+			"0"
+			{
+				"executable"		"game\\bin\\win64\\cs2.exe"
+				"arguments"		"-steam"
+				"type"		"default"
+				"config"
+				{
+					"oslist"		"windows"
+				}
+			}
+			"1"
+			{
+				"executable"		"cs2.sh"
+				"arguments"		"-steam"
+				"config"
+				{
+					"oslist"		"linux"
+				}
+			}
+		}
+	}
+	"depots"
+	{
+		"228988"
+		{
+			"config"
+			{
+				"oslist"		"windows"
+			}
+			"depotfromapp"		"228980"
+			"sharedinstall"		"1"
+		}
+		"731"
+		{
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"4791838270318203011"
+					"size"		"38411938531"
+					"download"		"21032810752"
+				}
+				"animgraph_2_beta"
+				{
+					"gid"		"1209932147238919842"
+					"size"		"38417234011"
+					"download"		"21034118400"
+				}
+			}
+		}
+		"2347771"
+		{
+			"config"
+			{
+				"oslist"		"linux"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"7398135792823812235"
+					"size"		"1923141210"
+					"download"		"742318080"
+				}
+			}
+			"encryptedmanifests"
+			{
+				"animgraph_2_beta"
+				{
+					"gid"		"94AB2B1E7F3B2C1D"
+				}
+			}
+		}
+		"branches"
+		{
+			"public"
+			{
+				"buildid"		"20412345"
+				"timeupdated"		"1759428861"
+			}
+			"animgraph_2_beta"
+			{
+				"buildid"		"20419876"
+				"description"		"Animgraph 2 beta: \"new\" movement {test} // not a comment"
+				"pwdrequired"		"0"
+				"timeupdated"		"1759512001"
+			}
+			"1.38.7.3"
+			{
+				"buildid"		"18802211"
+				"description"		"Last CS:GO-era build"
+				"timeupdated"		"1713300000"
+			}
+		}
+		"privatebranches"		"1"
+	}
+	"ufs"
+	{
+		"quota"		"1000000000"
+		"maxnumfiles"		"1000"
+	}
+}
+Unloading Steam API...OK

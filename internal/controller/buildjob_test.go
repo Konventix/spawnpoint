@@ -1,0 +1,171 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+func TestBuildJobName(t *testing.T) {
+	if got := buildJobName("cs2-20412345"); got != "cs2-20412345-build" {
+		t.Fatalf("got %q", got)
+	}
+	long := strings.Repeat("a", 47) + "." + strings.Repeat("b", 40)
+	got := buildJobName(long)
+	if len(got) > validation.LabelValueMaxLength {
+		t.Fatalf("name %q longer than %d", got, validation.LabelValueMaxLength)
+	}
+	if errs := validation.IsDNS1123Subdomain(got); len(errs) > 0 {
+		t.Fatalf("name %q invalid: %v", got, errs)
+	}
+	if errs := validation.IsValidLabelValue(got); len(errs) > 0 {
+		t.Fatalf("name %q is no label value: %v", got, errs)
+	}
+	if buildJobName(long) != got {
+		t.Fatal("name not deterministic")
+	}
+	if buildJobName(long+"c") == got {
+		t.Fatal("different names collide")
+	}
+}
+
+func TestParseTolerations(t *testing.T) {
+	got, err := ParseTolerations("sxcs.de/workload=gameserver:NoSchedule, dedicated:NoExecute,foo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []corev1.Toleration{
+		{Key: testWorkloadKey, Operator: corev1.TolerationOpEqual, Value: testWorkload, Effect: corev1.TaintEffectNoSchedule},
+		{Key: "dedicated", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
+		{Key: "foo", Operator: corev1.TolerationOpExists},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("toleration %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if got, err := ParseTolerations(""); err != nil || got != nil {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	for _, bad := range []string{"=x:NoSchedule", "a=b:Sometimes", "bad key:NoSchedule"} {
+		if _, err := ParseTolerations(bad); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}
+
+func TestParseNodeSelector(t *testing.T) {
+	got, err := ParseNodeSelector("sxcs.de/workload=gameserver,zone=a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[testWorkloadKey] != testWorkload || got["zone"] != "a" {
+		t.Fatalf("got %v", got)
+	}
+	if got, err := ParseNodeSelector(" "); err != nil || got != nil {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	for _, bad := range []string{"novalue", "=x", "k=bad value"} {
+		if _, err := ParseNodeSelector(bad); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}
+
+func TestBuildConfigValidate(t *testing.T) {
+	ok := BuildConfig{GoldenPVC: "g", VolumeSnapshotClass: "c", SteamCMDImage: DefaultSteamCMDImage,
+		JobDeadline: time.Hour, SnapshotTimeout: time.Minute}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := ok
+	bad.SteamCMDImage = "joedwards32/cs2:latest"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("want error for :latest")
+	}
+	if err := (BuildConfig{}).Validate(); err == nil {
+		t.Fatal("want error for empty config")
+	}
+}
+
+// TestBuildScript runs the build container's script with a fake download step, the way the kind
+// smoke test does, and checks exit codes and termination messages.
+func TestBuildScript(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	fakeDownload := func(buildID string) string {
+		return `mkdir -p "$SPAWNPOINT_INSTALL_DIR/steamapps"
+printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"buildid"\t\t"%s"\n}\n' "$SPAWNPOINT_APP_ID" "` + buildID + `" \
+  > "$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_$SPAWNPOINT_APP_ID.acf"`
+	}
+	tests := []struct {
+		name     string
+		download string
+		wantCode int
+		wantMsg  string
+	}{
+		{name: "match", download: fakeDownload("123"), wantCode: 0, wantMsg: "buildid 123 installed"},
+		{name: "mismatch", download: fakeDownload("124"), wantCode: exitBuildIDMismatch,
+			wantMsg: "installed buildid 124 does not match requested buildid 123"},
+		{name: "no manifest", download: "true", wantCode: 1, wantMsg: "not found after download"},
+		{name: "download fails", download: "echo boom; false; echo not reached", wantCode: 1,
+			wantMsg: "download step failed with exit code 1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			termLog := filepath.Join(dir, "termination-log")
+			cmd := exec.Command("sh", "-c", buildScript(tc.download))
+			cmd.Env = append(os.Environ(),
+				"SPAWNPOINT_APP_ID=730", "SPAWNPOINT_BRANCH=public", "SPAWNPOINT_BUILD_ID=123",
+				"SPAWNPOINT_INSTALL_DIR="+filepath.Join(dir, "game"), "SPAWNPOINT_TERMINATION_LOG="+termLog)
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+				code = exitErr.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit code %d, want %d; output:\n%s", code, tc.wantCode, out)
+			}
+			msg, err := os.ReadFile(termLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(msg), tc.wantMsg) {
+				t.Fatalf("termination message %q does not contain %q", msg, tc.wantMsg)
+			}
+			if strings.Contains(string(out), "not reached") {
+				t.Fatal("download step did not stop at the first error")
+			}
+		})
+	}
+}

@@ -1,0 +1,164 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+// Defaults for BuildConfig, matching the RKE2 cluster (spec §6.3, §8).
+const (
+	DefaultNamespace           = "cs2"
+	DefaultGoldenPVC           = "cs2-golden"
+	DefaultVolumeSnapshotClass = "csi-rbd-snap"
+	// DefaultSteamCMDImage is joedwards32/cs2 pinned by digest (the digest the prototype fleet runs,
+	// still the "latest" tag on Docker Hub as of 2026-10-05). It ships steamcmd and runs as uid 1000.
+	DefaultSteamCMDImage    = "docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6"
+	DefaultBuildTolerations = "sxcs.de/workload=gameserver:NoSchedule"
+	DefaultBuildJobDeadline = 3 * time.Hour
+	DefaultSnapshotTimeout  = 30 * time.Minute
+)
+
+// BuildConfig configures the build controller. It is filled from flags in cmd/main.go.
+type BuildConfig struct {
+	// GoldenPVC is the base PVC the build Job writes to and the snapshots are taken from. It lives
+	// in the namespace of the GameBuild.
+	GoldenPVC string
+	// VolumeSnapshotClass is the class of the build snapshots.
+	VolumeSnapshotClass string
+	// SteamCMDImage is the image of the build Job. It must contain steamcmd unless DownloadScript
+	// replaces the download step.
+	SteamCMDImage string
+	// DownloadScript replaces the steamcmd download step of the build Job (a POSIX shell snippet).
+	// Only for tests and kind; the buildid check after it always runs. Empty means steamcmd.
+	DownloadScript string
+	// NodeSelector and Tolerations are set on the build Job's pod.
+	NodeSelector map[string]string
+	Tolerations  []corev1.Toleration
+	// JobDeadline is the Job's activeDeadlineSeconds.
+	JobDeadline time.Duration
+	// SnapshotTimeout is how long a snapshot may take to become readyToUse before the build fails.
+	SnapshotTimeout time.Duration
+	// PollInterval is how often the controller looks at a running Job or pending snapshot again,
+	// in addition to watch events. Zero means 10s.
+	PollInterval time.Duration
+	// WaitInterval is how often a build waiting for the golden PVC checks again. Zero means 30s.
+	WaitInterval time.Duration
+}
+
+func (c BuildConfig) pollInterval() time.Duration {
+	if c.PollInterval > 0 {
+		return c.PollInterval
+	}
+	return 10 * time.Second
+}
+
+func (c BuildConfig) waitInterval() time.Duration {
+	if c.WaitInterval > 0 {
+		return c.WaitInterval
+	}
+	return 30 * time.Second
+}
+
+// Validate reports configuration errors that would make every build fail.
+func (c BuildConfig) Validate() error {
+	var errs []string
+	if c.GoldenPVC == "" {
+		errs = append(errs, "golden PVC must be set")
+	}
+	if c.VolumeSnapshotClass == "" {
+		errs = append(errs, "volume snapshot class must be set")
+	}
+	if c.SteamCMDImage == "" {
+		errs = append(errs, "steamcmd image must be set")
+	} else if strings.HasSuffix(c.SteamCMDImage, ":latest") {
+		errs = append(errs, "steamcmd image must be pinned by tag or digest, not :latest")
+	}
+	if c.JobDeadline <= 0 {
+		errs = append(errs, "build job deadline must be positive")
+	}
+	if c.SnapshotTimeout <= 0 {
+		errs = append(errs, "snapshot timeout must be positive")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid build config: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ParseNodeSelector parses "key=value,key2=value2". An empty string yields nil.
+func ParseNodeSelector(s string) (map[string]string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for item := range strings.SplitSeq(s, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("node selector %q: want key=value", item)
+		}
+		if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+			return nil, fmt.Errorf("node selector key %q: %s", key, strings.Join(errs, "; "))
+		}
+		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
+			return nil, fmt.Errorf("node selector value %q: %s", value, strings.Join(errs, "; "))
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+// ParseTolerations parses "key=value:Effect,key:Effect". "key=value" uses operator Equal, a bare
+// "key" uses Exists. The effect may be empty ("key=value:" or "key=value") to match all effects.
+// An empty string yields nil.
+func ParseTolerations(s string) ([]corev1.Toleration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	var out []corev1.Toleration
+	for item := range strings.SplitSeq(s, ",") {
+		item = strings.TrimSpace(item)
+		kv, effect, _ := strings.Cut(item, ":")
+		key, value, hasValue := strings.Cut(kv, "=")
+		if key == "" {
+			return nil, fmt.Errorf("toleration %q: want key[=value][:Effect]", item)
+		}
+		if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+			return nil, fmt.Errorf("toleration key %q: %s", key, strings.Join(errs, "; "))
+		}
+		t := corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists}
+		if hasValue {
+			t.Operator = corev1.TolerationOpEqual
+			t.Value = value
+		}
+		switch corev1.TaintEffect(effect) {
+		case "", corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule, corev1.TaintEffectNoExecute:
+			t.Effect = corev1.TaintEffect(effect)
+		default:
+			return nil, fmt.Errorf("toleration %q: unknown effect %q", item, effect)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
