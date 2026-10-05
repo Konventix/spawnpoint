@@ -157,9 +157,24 @@ e2e:
   after_script:
     - make kind-down || true
     - !reference [.go-cache, after_script]
+  # Automatic when code that affects the deployment changes (MRs and main), manual otherwise.
+  # allow_failure until it has a track record (~15 min on the VM runner, docs/ci.md).
   rules:
     - if: $CI_COMMIT_TAG
       when: never
+    - changes:
+        - internal/**/*
+        - api/**/*
+        - cmd/**/*
+        - charts/**/*
+        - config/**/*
+        - hack/kind-*
+        - test/e2e/**/*
+        - Makefile
+        - go.mod
+        - Dockerfile
+        - .gitlab-ci.yml
+      allow_failure: true
     - when: manual
       allow_failure: true
 
