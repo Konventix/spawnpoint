@@ -560,7 +560,7 @@ Credentials sind nie Teil eines Events.
 * Server klonen immer von einem Snapshot des Basis-PVC, nie von einem Klon. Damit bleibt die Clone-Tiefe bei eins (ceph-csi hat Clone-Depth-Limits, ab denen geflattened wird).
 * Klon pro Server: generic ephemeral volume im Pod-Template mit `dataSource` auf den Snapshot. Agones kennt keine `volumeClaimTemplates` pro GameServer, daher ist das der vorgesehene Weg. **Im Prototyp bestätigt (04.10.2026):** Fleet `cs2` im Namespace `cs2`, Klon-PVC sofort gebunden, rund 25 s vom Anlegen des GameServers bis `Ready` (davon der Großteil CS2-Start).
 * Cluster-Bestand: Basis-PVC auf StorageClass `ceph-rbd-retain`, Klone auf `ceph-rbd`, VolumeSnapshotClass `csi-rbd-snap` (`deletionPolicy: Delete`). ceph-csi-rbd 3.17.1, Snapshot-Controller v8.5.
-* Vor automatischer Retention prüfen, wie sich ceph-csi beim Löschen eines Snapshots verhält, von dem noch laufende Klone abstammen.
+* **Snapshot-Löschung geprüft (05.10.2026, `cs2-dev`, ceph-csi 3.17.1):** Ein VolumeSnapshot lässt sich löschen, während ein Klon davon gemountet ist. Der Klon bleibt les- und schreibbar, auch nach Löschen des Quell-PVC, und lässt sich neu mounten. Retention darf also alte Build-Snapshots löschen, auch wenn `Allocated`-Server noch auf Klonen davon laufen. Nicht geprüft (kein Ceph-Zugriff): ob ceph-csi intern ein RBD-Image bis zum Löschen des letzten Klons aufbewahrt.
 * Demos und Logs nicht in den Klon schreiben (separates Volume oder S3-Upload im `post.sh`).
 * Retention (später): alte Snapshots löschen, wenn kein GameServer mehr darauf verweist, die letzten zwei oder drei behalten.
 
@@ -762,12 +762,12 @@ Erledigt (Prototyp und Cluster-Stand vom 04.10.2026):
 * ~~`notifiedPhase` für GameBuild~~ (05.10.2026): kommt mit M7 (Abschnitt 5.3), analog zu Leases.
 * ~~Guaranteed QoS der Fleet-Pods~~ (05.10.2026): Agones läuft als Fleet-Bundle `infrastructure/agones/` aus `kubernetes/fleet-workloads` (1.61.0), SDK-Sidecar mit Requests gleich Limits (50m CPU, 64Mi).
 * ~~Deployment-Ort~~ (05.10.2026): Spawnpoint (API und Controller) läuft im Namespace `cs2`, ausgerollt als OCI-Helm-Chart per HelmOp aus `kubernetes/fleet-workloads`; RBAC nur Namespace-weit.
+* ~~Snapshot-Löschung~~ (05.10.2026): unkritisch für laufende Klone (Abschnitt 8). Snapshot-Retention ist damit freigegeben.
 
 Offen:
 
 1. **Steam-Ausfall während der LAN:** Wie verhalten sich laufende und neu startende Server mit GSLT, wenn Steam nicht erreichbar ist? Neue Tokens lassen sich dann auch nicht erzeugen. Vorab testen und den Pool vor dem Event ausreichend groß anlegen. Beobachtung: Ohne GSLT startet der Prototyp-Server, verbindet sich mit Steam und aktiviert VAC („No Steam account token was specified“). Zu prüfen, ob Clients ohne GSLT verbinden können und ob der Server in der Serverliste fehlt.
 2. **Verhalten bei Valve-Update:** Werden bereits verbundene Spieler getrennt? Gezielt testen.
-3. **Snapshot-Löschung:** Verhalten von ceph-csi beim Löschen eines Snapshots mit noch laufenden Klonen (Voraussetzung für Retention). Bis zur Klärung hängt der Snapshot nicht per OwnerReference am GameBuild (Abschnitt 6.3).
-4. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Vorerst Vollinstallation (rund 9 min). Optional später: Login mit dem Vereinskonto für Delta-Updates (spart Download und Platz).
-5. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
-6. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
+3. **Delta-Update anonym:** Scheitert mit `Access Denied` (Abschnitt 8). Vorerst Vollinstallation (rund 9 min). Optional später: Login mit dem Vereinskonto für Delta-Updates (spart Download und Platz).
+4. **Abstimmung mit Konventix:** Webhook-URL und OpenBAO-Pfad des HMAC-Secrets, Einrichtung des Authentik-Clients (wer, welche Methode), ob Konventix ein Server-Passwort setzen will, gewünschte Labels (siehe `docs/konventix-integration.md`).
+5. **RCON-Passwort als Annotation (PoC, M5):** lesbar für alle mit Leserecht auf GameServer in `cs2`. Ablösen durch den internen Endpunkt, spätestens mit M9.
