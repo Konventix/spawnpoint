@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Spawnpoint API
-  version: 0.2.0
+  version: 0.2.1
   description: |
     Spawnpoint leases CS2 game servers to Konventix like a cloud provider. Clients request a server
     from a template, receive an asynchronous lease, and are notified by webhook (or SSE) once the
@@ -56,7 +56,10 @@ info:
       raw request body, keyed with the shared webhook secret (stored in OpenBAO). Receivers must
       verify the signature over the raw bytes before parsing, with a constant-time comparison.
     * Any `2xx` response acknowledges the event. Any other status, a timeout (10 s) or a connection
-      error triggers a retry with exponential backoff, without a fixed limit.
+      error triggers a retry with exponential backoff (1 s, doubling, at most 5 min between
+      attempts). Retries are bounded: once a configurable time (default 1 h) has passed since the
+      phase transition, a failing event is given up and not sent again. Clients that were
+      unreachable for longer resynchronize with `GET /v1/leases`.
     * Delivery is at least once. The event id is deterministic (`evt-` + first 8 bytes of
       SHA-256 over `<resource name>/<resource uid>/<phase>`, lowercase hex, where the uid is the
       resource's Kubernetes `metadata.uid`), so a retried event carries the same id and
@@ -692,7 +695,7 @@ x-webhooks:
         '2XX':
           description: Acknowledged. Spawnpoint records the delivery and does not resend this event.
         default:
-          description: Not acknowledged. Spawnpoint retries with exponential backoff.
+          description: Not acknowledged. Spawnpoint retries with exponential backoff until the give-up time (default 1 h after the phase transition).
 
 components:
   securitySchemes:
