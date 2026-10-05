@@ -132,7 +132,7 @@ yet**, so no ExternalSecret can render there.
 
 1. **Registry deploy token** (GitLab): a group deploy token on group `Spawnpoint` with
    `read_registry` (images and charts of every project in the group). Store it in OpenBAO at
-   `rke2/prod/workloads/spawnpoint/registry` with properties `username` and `token`. The `eso-cs2`
+   `rke2/prod/workloads/spawnpoint/registry` with properties `username` and `password`. The `eso-cs2`
    policy already reads `workloads/spawnpoint/*`.
 2. **HelmOp credential** (fleet-workloads): Fleet reads `helmSecretName` from `fleet-local`, as
    basic-auth with keys `username`/`password` (a dockerconfigjson is ignored, see
@@ -152,10 +152,10 @@ yet**, so no ExternalSecret can render there.
        creationPolicy: Owner
        template:
          type: kubernetes.io/basic-auth
-         data: {username: "{{ .username }}", password: "{{ .token }}"}
+         data: {username: "{{ .username }}", password: "{{ .password }}"}
      data:
        - {secretKey: username, remoteRef: {key: rke2/prod/workloads/spawnpoint/registry, property: username}}
-       - {secretKey: token, remoteRef: {key: rke2/prod/workloads/spawnpoint/registry, property: token}}
+       - {secretKey: password, remoteRef: {key: rke2/prod/workloads/spawnpoint/registry, property: password}}
    ```
 
 3. **Pull secret in cs2-dev** `spawnpoint-registry-pull` (dockerconfigjson, same token, template as
@@ -233,7 +233,7 @@ Same as above with `values.yaml` defaults, plus:
     secretStoreRef: {name: openbao-cs2, kind: ClusterSecretStore}
     target: {name: spawnpoint-webhook, creationPolicy: Owner}
     data:
-      - {secretKey: secret, remoteRef: {key: rke2/prod/workloads/spawnpoint/webhook, property: secret}}
+      - {secretKey: secret, remoteRef: {key: rke2/prod/workloads/spawnpoint/webhook, property: hmac}}
   ```
 
   The same value goes to Konventix to verify `X-Spawnpoint-Signature`. The controller reads the file
