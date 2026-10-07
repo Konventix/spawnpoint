@@ -108,7 +108,11 @@ const defaultDownloadScript = `bash "$STEAMCMDDIR/steamcmd.sh" +force_install_di
 const (
 	// DownloadPathDelta is an update of the existing installation.
 	DownloadPathDelta = "DeltaUpdate"
-	// DownloadPathFull is a full install after the delta update failed with "Access Denied".
+	// DownloadPathRevalidate is an update after the delta update failed with "Access Denied": the
+	// installed depots are dropped from the app manifest, so steamcmd validates the files on disk
+	// against the new build and downloads only the chunks that differ.
+	DownloadPathRevalidate = "Revalidate"
+	// DownloadPathFull is a full install after the revalidation failed with "Access Denied" too.
 	DownloadPathFull = "FullInstall"
 )
 
@@ -119,15 +123,19 @@ const (
 //     other than 0; steamcmd then aborts without downloading) is reset to 4 / 0.
 //  2. Delta update: run the download step.
 //  3. If it failed and the new lines of steamcmd's content log (SPAWNPOINT_STEAM_LOG, default
-//     $HOME/Steam/logs/content_log.txt) contain "Access Denied" (anonymous delta updates cannot get
-//     manifest request codes), run a full install: remove the app manifest, steamapps/downloading
-//     and steamapps/temp and run the download step again. The manifest is removed in no other case,
-//     because steamcmd deletes the game files of a directory without one (spec section 8).
+//     $HOME/Steam/logs/content_log.txt) contain "Access Denied" (anonymous logins cannot get the
+//     manifest request code of the installed build), revalidate: remove steamapps/downloading and
+//     steamapps/temp, reset the state again, empty the InstalledDepots block of the app manifest and
+//     run the download step again. steamcmd then scans the files on disk against the new build and
+//     downloads only what differs (measured: about 1 GB instead of 61 GB; spec section 8).
+//  4. If that failed with "Access Denied" as well, run a full install: remove the app manifest,
+//     steamapps/downloading and steamapps/temp and run the download step again. The manifest is
+//     removed in no other case, because steamcmd deletes the game files of a directory without one.
 //     After each attempt the StateFlags, UpdateResult, buildid and TargetBuildID lines of the app
 //     manifest go to stdout; after a failed attempt also the last 40 new lines of the content log
 //     and of stderr.txt (SPAWNPOINT_STEAM_STDERR_LOG), prefixed "steamcmd content_log: " and
 //     "steamcmd stderr: ", because they are lost with the container.
-//  4. Check the installed buildid in the app manifest.
+//  5. Check the installed buildid in the app manifest.
 //
 // Failures write a one-line reason to the termination message, which the controller copies into
 // the GameBuild condition; success reports the path taken and the steamcmd exit codes. Exit
@@ -176,7 +184,8 @@ after_attempt() {
   fi
 }
 acf_value() { sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*\"\([0-9]*\)\".*\$/\1/p" "$manifest" | head -n 1; }
-if [ -f "$manifest" ]; then
+reset_state() {
+  [ -f "$manifest" ] || return 0
   state="$(acf_value StateFlags)"
   result="$(acf_value UpdateResult)"
   if { [ -n "$state" ] && [ "$state" != 4 ]; } || { [ -n "$result" ] && [ "$result" != 0 ]; }; then
@@ -185,28 +194,51 @@ if [ -f "$manifest" ]; then
         -e 's/^\([[:space:]]*"UpdateResult"[[:space:]]*\)"[0-9]*"/\1"0"/' "$manifest" >"$manifest.new" \
       && mv "$manifest.new" "$manifest" || fail "cannot reset stale app manifest $manifest" 1
   fi
-fi
-path=` + DownloadPathDelta + `
-logskip="$(lines_of "$steamlog")"
-errskip="$(lines_of "$steamerr")"
-download
-rc=$?
-codes="delta=$rc"
-after_attempt "$path" "$rc"
+}
+# Empties the InstalledDepots block (keeps the block itself), so steamcmd no longer asks for the
+# manifests of the installed build and validates the files on disk instead.
+drop_installed_depots() {
+  awk '
+    skip == 0 && /^[[:space:]]*"InstalledDepots"[[:space:]]*$/ { print; skip = 1; next }
+    skip == 1 { print; if ($0 ~ /{/) { depth = 1; skip = 2 }; next }
+    skip == 2 {
+      if ($0 ~ /{/) depth++
+      if ($0 ~ /}/) { depth--; if (depth == 0) { print; skip = 3 } }
+      next
+    }
+    { print }
+  ' "$manifest" >"$manifest.new" && mv "$manifest.new" "$manifest" \
+    || fail "cannot drop the installed depots from app manifest $manifest" 1
+}
+access_denied() {
+  [ -f "$steamlog" ] && tail -n +"$((logskip + 1))" "$steamlog" | grep -q "Access Denied"
+}
+# attempt <path> <code name>: one run of the download step; sets rc and path, appends to codes.
+attempt() {
+  path="$1"
+  logskip="$(lines_of "$steamlog")"
+  errskip="$(lines_of "$steamerr")"
+  download
+  rc=$?
+  codes="${codes:+$codes }$2=$rc"
+  after_attempt "$path" "$rc"
+}
+reset_state
+codes=""
+attempt ` + DownloadPathDelta + ` delta
 if [ "$rc" -ne 0 ]; then
-  if [ -f "$steamlog" ] && tail -n +"$((logskip + 1))" "$steamlog" | grep -q "Access Denied"; then
-    echo "delta update failed with exit code $rc and 'Access Denied' in the content log; falling back to a full install"
+  access_denied || fail "download step failed with exit code $rc ($codes, delta update, no 'Access Denied' in the content log, no revalidation)" 1
+  echo "delta update failed with exit code $rc and 'Access Denied' in the content log; revalidating the installed files against the new build"
+  rm -rf "$steps/downloading" "$steps/temp"
+  reset_state
+  [ ! -f "$manifest" ] || drop_installed_depots
+  attempt ` + DownloadPathRevalidate + ` revalidate
+  if [ "$rc" -ne 0 ]; then
+    access_denied || fail "download step failed with exit code $rc ($codes, path $path, no 'Access Denied' in the content log, no full install)" 1
+    echo "revalidation failed with exit code $rc and 'Access Denied' in the content log; falling back to a full install"
     rm -rf "$manifest" "$steps/downloading" "$steps/temp"
-    path=` + DownloadPathFull + `
-    logskip="$(lines_of "$steamlog")"
-    errskip="$(lines_of "$steamerr")"
-    download
-    rc=$?
-    codes="$codes full=$rc"
-    after_attempt "$path" "$rc"
+    attempt ` + DownloadPathFull + ` full
     [ "$rc" -eq 0 ] || fail "download step failed ($codes, path $path)" 1
-  else
-    fail "download step failed with exit code $rc ($codes, delta update, no 'Access Denied' in the content log, no full install)" 1
   fi
 fi
 [ -f "$manifest" ] || fail "app manifest $manifest not found after download" 1

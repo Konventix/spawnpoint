@@ -291,9 +291,10 @@ More than `goldenPVCFullRatio` (80 %) of the golden PVC (`controller.goldenPVC.n
 is used, from the kubelet's `kubelet_volume_stats_used_bytes`/`_capacity_bytes`. The kubelet reports
 them only while a pod mounts the PVC, i.e. during a build Job; the rule takes the last sample of the
 past `goldenPVCLookback` (7 days), so it keeps firing between builds until a build reports less.
-A delta update needs room for the changed files; a full install (anonymous delta updates fail with
-`Access Denied`, spec §8) reserves the full size up front, about 61 GB, so the next build fails with
-`JobFailed` (steamcmd: disk full) if that much is not free. Snapshots do not count against the PVC.
+A delta update or a revalidation (the normal path since anonymous delta updates fail with `Access
+Denied`, spec §8) needs room for the changed files, about 1-2 GB; the full install, the last
+fallback, reserves the full size up front, about 61 GB, so that build fails with `JobFailed`
+(steamcmd: disk full) if that much is not free. Snapshots do not count against the PVC.
 **What to do:** check the numbers (`kubelet_volume_stats_used_bytes{namespace="cs2",
 persistentvolumeclaim="cs2-golden"}` in Grafana Explore). Grow the PVC if its StorageClass allows it
 (`allowVolumeExpansion` of `ceph-rbd-retain`; otherwise ask the cluster admins):

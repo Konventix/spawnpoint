@@ -204,34 +204,47 @@ const (
 )
 
 // TestBuildScriptFallback runs the script with a fake steamcmd step that behaves like the real one
-// (delta update fails with exit 8 and "Access Denied" in the content log) and checks the stale
-// state reset, the delta/full-install decision and that the manifest is only ever removed by the
-// fallback.
+// (delta update fails with exit 8, "Access Denied" in the content log and StateFlags/UpdateResult
+// 6 in the manifest) and checks the stale state reset, the delta/revalidate/full-install decision
+// and that the manifest is only ever removed by the full-install fallback.
 func TestBuildScriptFallback(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
-	const manifestFmt = "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"StateFlags\"\t\t\"%s\"\n\t\"buildid\"\t\t\"%s\"\n\t\"UpdateResult\"\t\t\"%s\"\n}\n"
+	// An app manifest as steamcmd writes it, with one installed depot.
+	const manifestFmt = "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"StateFlags\"\t\t\"%s\"\n\t\"buildid\"\t\t\"%s\"\n\t\"UpdateResult\"\t\t\"%s\"\n" +
+		"\t\"InstalledDepots\"\n\t{\n\t\t\"2347770\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"2625928478418236338\"\n\t\t\t\"size\"\t\t\"1\"\n\t\t}\n\t}\n" +
+		"\t\"UserConfig\"\n\t{\n\t\t\"BetaKey\"\t\t\"public\"\n\t}\n}\n"
 	// The fake step logs every call to $SPAWNPOINT_INSTALL_DIR/calls: "delta" if the manifest
-	// existed, "full" if not (as for steamcmd), plus the StateFlags it saw. Behaviour is chosen by
-	// FAKE_MODE.
+	// lists installed depots, "revalidate" if it lists none, "full" if there is none (as for
+	// steamcmd), plus the StateFlags it saw. Behaviour is chosen by FAKE_MODE. A denied attempt
+	// leaves StateFlags/UpdateResult 6 behind, as steamcmd does.
 	const fake = `m="$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_$SPAWNPOINT_APP_ID.acf"
-if [ -f "$m" ]; then kind=delta; else kind=full; fi
+if [ ! -f "$m" ]; then kind=full; elif grep -q '"manifest"' "$m"; then kind=delta; else kind=revalidate; fi
 echo "$kind $(sed -n 's/.*"StateFlags"[^"]*"\([0-9]*\)".*/\1/p' "$m" 2>/dev/null)" >>"$SPAWNPOINT_INSTALL_DIR/calls"
 install() {
   mkdir -p "$SPAWNPOINT_INSTALL_DIR/steamapps"
   printf '"AppState"\n{\n\t"StateFlags"\t\t"4"\n\t"buildid"\t\t"123"\n\t"UpdateResult"\t\t"0"\n}\n' >"$m"
 }
+deny() {
+  echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"
+  sed -e 's/"StateFlags"\t\t"[0-9]*"/"StateFlags"\t\t"6"/' -e 's/"UpdateResult"\t\t"[0-9]*"/"UpdateResult"\t\t"6"/' "$m" >"$m.x" && mv "$m.x" "$m"
+  exit 8
+}
 case "$FAKE_MODE:$kind" in
   delta-ok:*) install ;;
-  delta-denied:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
-  delta-denied:full) install ;;
+  delta-denied:delta) deny ;;
+  delta-denied:revalidate) install ;;
+  revalidate-denied:delta|revalidate-denied:revalidate) deny ;;
+  revalidate-denied:full) install ;;
+  revalidate-fail:delta) deny ;;
+  revalidate-fail:revalidate) echo "Error! disk full" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
   delta-fail:delta)
     echo "Error! something else" >>"$SPAWNPOINT_STEAM_LOG"
     echo "App '730' state is 0x606 after update job" >>"$SPAWNPOINT_STEAM_LOG"
     echo "fake stderr line" >>"$SPAWNPOINT_STEAM_STDERR_LOG"
     exit 8 ;;
-  full-fail:delta) echo "Failed to get manifest request code, 'Access Denied'" >>"$SPAWNPOINT_STEAM_LOG"; exit 8 ;;
+  full-fail:delta|full-fail:revalidate) deny ;;
   full-fail:full) exit 5 ;;
 esac`
 	stale := fmt.Sprintf(manifestFmt, "6", "100", "6")
@@ -260,9 +273,18 @@ esac`
 			wantNotOut: []string{"steamcmd content_log", "steamcmd stderr"}},
 		{name: "fresh install without manifest", mode: modeDeltaOK, wantCode: 0,
 			wantMsg: "via DeltaUpdate", wantCalls: "full \n", wantManifest: true},
-		{name: "delta access denied falls back to full install", mode: "delta-denied", manifest: stale, wantCode: 0,
-			wantMsg:   "buildid 123 installed via FullInstall (steamcmd exit codes: delta=8 full=0)",
-			wantCalls: "delta 4\nfull \n", wantManifest: true},
+		{name: "delta access denied revalidates", mode: "delta-denied", manifest: stale, wantCode: 0,
+			wantMsg: "buildid 123 installed via Revalidate (steamcmd exit codes: delta=8 revalidate=0)",
+			// The state left by the denied delta is reset before the revalidation.
+			wantCalls: "delta 4\nrevalidate 4\n", wantManifest: true,
+			wantOut: []string{"revalidating the installed files"}},
+		{name: "revalidation access denied falls back to full install", mode: "revalidate-denied", manifest: good, wantCode: 0,
+			wantMsg:   "buildid 123 installed via FullInstall (steamcmd exit codes: delta=8 revalidate=8 full=0)",
+			wantCalls: "delta 4\nrevalidate 4\nfull \n", wantManifest: true},
+		{name: "revalidation failure without access denied does not fall back", mode: "revalidate-fail", manifest: good,
+			wantCode: 1, wantMsg: "download step failed with exit code 8 (delta=8 revalidate=8, path Revalidate, no 'Access Denied'",
+			wantCalls: "delta 4\nrevalidate 4\n", wantManifest: true,
+			wantOut: []string{"steamcmd content_log: Error! disk full"}},
 		{name: "delta failure without access denied does not fall back", mode: modeDeltaFail, manifest: stale,
 			steamLog: oldDenied, wantCode: 1, wantMsg: "download step failed with exit code 8 (delta=8, delta update, no 'Access Denied'",
 			wantCalls: calledDelta, wantManifest: true,
@@ -277,9 +299,10 @@ esac`
 			// Lines of an earlier run are not repeated.
 			wantNotOut: []string{"steamcmd content_log: Failed to get manifest request code"}},
 		{name: "access denied from an earlier run is ignored", mode: modeDeltaFail, manifest: good,
-			steamLog: oldDenied, wantCode: 1, wantMsg: "no full install", wantCalls: calledDelta, wantManifest: true},
+			steamLog: oldDenied, wantCode: 1, wantMsg: "no revalidation", wantCalls: calledDelta, wantManifest: true},
 		{name: "full install failure fails", mode: "full-fail", manifest: stale, wantCode: 1,
-			wantMsg: "download step failed (delta=8 full=5, path FullInstall)", wantCalls: "delta 4\nfull \n", wantManifest: false},
+			wantMsg:   "download step failed (delta=8 revalidate=8 full=5, path FullInstall)",
+			wantCalls: "delta 4\nrevalidate 4\nfull \n", wantManifest: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,16 +360,24 @@ esac`
 			if (statErr == nil) != tc.wantManifest {
 				t.Fatalf("manifest exists = %v, want %v", statErr == nil, tc.wantManifest)
 			}
-			if tc.mode == modeDeltaFail {
+			b, _ := os.ReadFile(manifestPath)
+			switch tc.mode {
+			case modeDeltaFail:
 				// Never deleted outside the fallback, and the reset kept everything else.
-				b, _ := os.ReadFile(manifestPath)
-				if !strings.Contains(string(b), `"buildid"`) || !strings.Contains(string(b), `"100"`) {
+				if !strings.Contains(string(b), `"buildid"`) || !strings.Contains(string(b), `"100"`) ||
+					!strings.Contains(string(b), `"manifest"`) {
 					t.Fatalf("manifest content lost: %q", b)
 				}
+			case "revalidate-fail":
+				// The revalidation emptied InstalledDepots and kept everything else.
+				if strings.Contains(string(b), `"manifest"`) || !strings.Contains(string(b), `"InstalledDepots"`) ||
+					!strings.Contains(string(b), `"BetaKey"`) || !strings.Contains(string(b), `"100"`) {
+					t.Fatalf("manifest after revalidation: %q", b)
+				}
 			}
-			if tc.mode != "delta-denied" && tc.mode != "full-fail" {
+			if tc.mode == modeDeltaOK || tc.mode == modeDeltaFail {
 				if _, err := os.Stat(filepath.Join(game, "steamapps", "downloading")); err != nil {
-					t.Fatal("steamapps/downloading must only be removed by the full-install fallback")
+					t.Fatal("steamapps/downloading must only be removed by the fallbacks")
 				}
 			}
 		})
@@ -355,8 +386,9 @@ esac`
 
 func TestDownloadPath(t *testing.T) {
 	for msg, want := range map[string]string{
-		"buildid 1 installed via FullInstall (steamcmd exit codes: delta=8 full=0)": DownloadPathFull,
-		"buildid 1 installed via DeltaUpdate (steamcmd exit codes: delta=0)":        DownloadPathDelta,
+		"buildid 1 installed via FullInstall (steamcmd exit codes: delta=8 full=0)":      DownloadPathFull,
+		"buildid 1 installed via DeltaUpdate (steamcmd exit codes: delta=0)":             DownloadPathDelta,
+		"buildid 1 installed via Revalidate (steamcmd exit codes: delta=8 revalidate=0)": DownloadPathRevalidate,
 		"buildid 1 installed": "",
 	} {
 		if got := downloadPath(msg); got != want {

@@ -294,7 +294,10 @@ What happens (spec §6.3, §6.4, §8):
 1. The version watcher (CronJob `spawnpoint-version-watcher`, every 5 min, namespace `spawnpoint`)
    sees a new Steam build ID and creates `GameBuild cs2-<buildid>`.
 2. The build job runs on a **non-game node** (never on `rke2-agent-gs-1`): anonymous steamcmd delta
-   fails with `Access Denied`, so it does a **full install, about 9 min, 73 GB**. Snapshot about 3 s.
+   fails with `Access Denied`, so it **revalidates** the installed files against the new build:
+   about 8 min disk scan, then only the changed chunks (measured 07.10.2026: about 1 GB from Steam
+   instead of 61 GB). Only if that is denied too, a full install (about 9 min, 61 GB). The
+   `Downloaded` condition names the path (`via Revalidate`). Snapshot about 3 s.
 3. Verification: a test pod on the game node (2 CPU / 4 Gi) starts the new build and answers RCON.
    **It needs a free slot** (1.1), otherwise it stays `Pending` and times out after 15 min.
    Expect the whole chain in about 12-15 min with a free slot.

@@ -456,10 +456,10 @@ func olderThan(a, b *spawnpointv1alpha1.GameBuild) bool {
 	return a.Name < b.Name
 }
 
-// downloadPath extracts the download path ("DeltaUpdate" or "FullInstall") from the build
+// downloadPath extracts the download path ("DeltaUpdate", "Revalidate" or "FullInstall") from the build
 // container's termination message, or "" if it names none.
 func downloadPath(msg string) string {
-	for _, p := range []string{DownloadPathFull, DownloadPathDelta} {
+	for _, p := range []string{DownloadPathFull, DownloadPathRevalidate, DownloadPathDelta} {
 		if strings.Contains(msg, " via "+p) {
 			return p
 		}
