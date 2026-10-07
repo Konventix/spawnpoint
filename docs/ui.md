@@ -17,7 +17,7 @@ rather than time series.
 | `/leases` | ServerLeases, active ones first: id, GameServer, phase (with the condition reason when not Ready), template, build, endpoint and CSTV endpoint, labels, `allocatedAt`, `expiresAt` with a live countdown, `notifiedPhase`. Filter `?phase=<Phase>` or `?phase=active`. |
 | `/builds` | Templates (policy, active, promoted, newest Verified, drift) and GameBuilds newest first: phase, `reportedVersion`, branch, start, finish, duration, `notifiedPhase`, which template uses it, servers running it. |
 | `/steam` | SteamServerAccounts: name, app, phase, `assignedTo`, assigned since, `TokenReady` reason, last check. Never a token or its Secret. |
-| `/api/ui/summary` | The overview as JSON (health and checks, templates, counters, latest build, addresses, give-ups) for the refresh script and LAN status screens. Internal, not part of the REST API contract. |
+| `/api/ui/summary` | The overview as JSON (health and checks, templates, counters, latest build, addresses, give-ups, version watcher heartbeat, banners) for the refresh script and LAN status screens. Internal, not part of the REST API contract. |
 | `/healthz`, `/readyz` | Probes; ready once every informer has synced. |
 
 ## Health rules
@@ -33,6 +33,13 @@ The overall light is the worst of these checks (`ok`, `warn` = "Degraded", `crit
 | `builds` | | a template with `buildPolicy: auto` does not run the newest `Verified` build of its game (drift), a template has no active build, or the newest GameBuild is `Failed`. A build in progress is ok. |
 | `webhooks` | | a `WebhookGaveUp` event in the last hour (`--ui-webhook-window`) |
 | `addresses` | a template reports `PoolExhausted` | ≥ 90 % of the pool (`--ui-address-pool-size`, 41) in use |
+| `watcher` | | no successful version watcher run recorded (ConfigMap `spawnpoint-version-watcher` missing: `versionWatcher.enabled: false` or the CronJob never succeeded), or the last one is older than `--ui-version-watcher-stale-after` (30m): no updater is running, new CS2 builds are not picked up |
+| `steamversion` | | Steam no longer accepts the `reportedVersion` of a template's active build (GameBuild condition `UpToDate` False, set by the controller's version check): shows the template, the build and "Steam requires version X, this build reports Y". Unchecked (check off, nothing verified yet) is ok. |
+
+A `warn` of `watcher` or `steamversion` also shows as a banner on top of every page (`data-banner`,
+`banners` in the summary), and the template card shows the active build's version with an `outdated`
+tag. Spec §6.4 has how heartbeat and version check work; the matching alerts are
+SpawnpointVersionWatcherStale and SpawnpointTemplateBuildOutdated ([operations.md](operations.md)).
 
 Addresses count the per-GameServer Services of the game namespace that have an IP; with `cs2` and
 `cs2-dev` sharing the pool, each page sees only its own namespace's share.
@@ -67,10 +74,11 @@ external fonts or CDNs, so the page works in the LAN without internet.
   `networkPolicy.internalIngressFrom`).
 - **Read-only:** only `GET` and `HEAD`, everything else is 405. RBAC: Role `spawnpoint-ui` from the
   markers in `internal/ui/rbac.go` (`config/rbac/ui/role.yaml`), `get`/`list`/`watch` on the four CRDs,
-  GameServers, Fleets, Services and `events.k8s.io` Events in the game namespace (Role `spawnpoint-ui`),
+  GameServers, Fleets, Services, `events.k8s.io` Events and the ConfigMap `spawnpoint-version-watcher`
+  (by name, `resourceNames`; times and a build ID) in the game namespace (Role `spawnpoint-ui`),
   the controller's leader election Lease and the api Deployment in the release namespace (Role
   `spawnpoint-ui-release`; the cache watches only those two objects there, by name). **No
-  Secrets, ConfigMaps or Pods.** The server additionally refuses any Secret read in code.
+  Secrets or Pods, and no other ConfigMap.** The server additionally refuses any Secret read in code.
 - **No credentials on the page:** the cache transform drops the `agones.dev/sdk-rcon-password`
   annotation (only GameServers of sidecars before the internal RCON endpoint still carry it) and the pod templates of GameServers and Fleets before anything is stored; the views copy
   only the fields they show (no template `env`, no `configBundleURL`, no `tokenSecretRef`). Tests
@@ -103,6 +111,7 @@ ui:
   addressPoolSize: 41                 # MetalLB pool gameserver 10.99.142.110-150
   timeZone: Europe/Berlin
   refresh: 10s
+  versionWatcherStaleAfter: 30m       # warn after this long without a successful watcher run
   ingress:
     enabled: true
     className: nginx
@@ -121,7 +130,8 @@ Flags of the role: `--ui-bind-address` (`:8080`), `--namespace` (the game namesp
 `--release-namespace` (default `$POD_NAMESPACE`, which the chart sets from the Downward API; where
 `--ui-leader-lease` and `--ui-api-deployment` are looked up), `--ui-leader-lease`
 (`f059856e.sxcs.de`), `--ui-api-deployment` (`spawnpoint-api`), `--ui-address-pool-size` (41),
-`--ui-webhook-window` (1h), `--ui-refresh` (10s), `--ui-timezone` (`Europe/Berlin`).
+`--ui-webhook-window` (1h), `--ui-refresh` (10s), `--ui-timezone` (`Europe/Berlin`),
+`--ui-version-watcher-stale-after` (30m).
 
 ## Tests
 
@@ -129,7 +139,7 @@ Flags of the role: `--ui-bind-address` (`:8080`), `--namespace` (the game namesp
   from seeded objects, health rules (table test), lease filter, read-only (405), probes, security
   headers, the cache options against a real API server (field selector on Event `reason`, label
   selector on Services, RCON annotation stripped, Lease and api Deployment only from the release
-  namespace, no CR from it), a credentials Secret, GSLT Secrets and the RCON
+  namespace, no CR from it, of the ConfigMaps only the watcher's heartbeat), a credentials Secret, GSLT Secrets and the RCON
   annotation never appear, only the watched types are read.
 - `test/chart`: Deployment, Service, Ingress (class, host, TLS, whitelist), NetworkPolicy (only
   ingress-nginx in kube-system), both Roles equal the generated rules (game and release namespace)

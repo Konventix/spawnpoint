@@ -110,6 +110,25 @@ spec:
             summary: {{`"A GameBuild of {{ $labels.game }} failed"`}}
             description: "A GameBuild went to Failed in the last 15 minutes (download, snapshot or verification)."
             runbook_url: "{{ $runbook }}#spawnpointbuildfailed"
+        # The watcher's heartbeat (ConfigMap in the game namespace) is 0 when it never ran there, e.g.
+        # versionWatcher.enabled false: then this fires too. Durations are numbers in MetricsQL.
+        - alert: SpawnpointVersionWatcherStale
+          expr: time() - max(spawnpoint_version_watcher_last_success_timestamp_seconds{ {{- $ctl -}} }) > {{ $r.versionWatcherStaleAfter }}
+          for: 5m
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{ printf "\"No version watcher run for %s in %s\"" (include "spawnpoint.gameNamespace" .) .Release.Namespace }}
+            description: {{ printf "\"The version watcher has not succeeded for more than %s (or never ran: CronJob disabled or missing). New CS2 builds are not picked up; after the next Steam update clients cannot join.\"" $r.versionWatcherStaleAfter }}
+            runbook_url: "{{ $runbook }}#spawnpointversionwatcherstale"
+        # The controller's version check (ISteamApps/UpToDateCheck) on the templates' active builds.
+        - alert: SpawnpointTemplateBuildOutdated
+          expr: max by (template, build) (spawnpoint_template_build_up_to_date{ {{- $ctl -}} }) == 0
+          for: {{ $r.buildOutdatedFor }}
+          labels: {severity: warning, team: spawnpoint, namespace: {{ .Release.Namespace }} }
+          annotations:
+            summary: {{`"Template {{ $labels.template }} serves a build Steam no longer accepts"`}}
+            description: {{ printf "\"Steam requires a newer version than {{ $labels.build }} reports, for more than %s: clients with the current CS2 version cannot join. kubectl get gamebuild {{ $labels.build }} shows the required version (condition UpToDate).\"" $r.buildOutdatedFor }}
+            runbook_url: "{{ $runbook }}#spawnpointtemplatebuildoutdated"
         # Kubelet volume stats exist only while a pod mounts the golden PVC (the build Job), so the
         # rule looks at the last sample within goldenPVCLookback: a full PVC stays visible between builds.
         - alert: SpawnpointGoldenPVCFull

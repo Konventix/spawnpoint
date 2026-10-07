@@ -16,8 +16,8 @@ limitations under the License.
 
 // Package ui is the read-only status page of Spawnpoint (role ui, spec §13 "Status-Oberfläche"):
 // server-rendered HTML over an informer cache, plus /api/ui/summary as JSON. From the game namespace
-// it reads the four CRDs, Agones GameServers and Fleets, the per-GameServer Services and
-// WebhookGaveUp events; from the release namespace (where Spawnpoint runs) only the controller's
+// it reads the four CRDs, Agones GameServers and Fleets, the per-GameServer Services,
+// WebhookGaveUp events and the version watcher's heartbeat ConfigMap; from the release namespace (where Spawnpoint runs) only the controller's
 // leader election Lease and the api Deployment; never Secrets.
 package ui
 
@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 )
 
 // Defaults of the ui flags.
@@ -52,6 +53,9 @@ const (
 	DefaultWebhookWindow   = time.Hour
 	DefaultTimeZone        = "Europe/Berlin"
 	DefaultRefresh         = 10 * time.Second
+	// DefaultWatcherStaleAfter is how old the version watcher's last successful run may be (it runs
+	// every 5 minutes); the alert SpawnpointVersionWatcherStale uses the same default.
+	DefaultWatcherStaleAfter = 30 * time.Minute
 
 	// EventWebhookGaveUp is the reason of the Warning event the controller records when it gives up
 	// a webhook (spec §6.1, internal/controller EventWebhookGaveUp).
@@ -80,6 +84,9 @@ type Config struct {
 	Location *time.Location
 	// Refresh is the auto-refresh interval of the pages.
 	Refresh time.Duration
+	// WatcherStaleAfter is how old the version watcher's last successful run may be before the
+	// page warns.
+	WatcherStaleAfter time.Duration
 }
 
 // DefaultConfig returns the defaults for namespace ns.
@@ -96,6 +103,8 @@ func DefaultConfig(ns string) Config {
 		WebhookWindow:   DefaultWebhookWindow,
 		Location:        loc,
 		Refresh:         DefaultRefresh,
+
+		WatcherStaleAfter: DefaultWatcherStaleAfter,
 	}
 }
 
@@ -124,6 +133,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("time zone missing")
 	case c.Refresh < 5*time.Second:
 		return fmt.Errorf("refresh %s, want at least 5s", c.Refresh)
+	case c.WatcherStaleAfter <= 0:
+		return fmt.Errorf("version watcher stale-after %s, want > 0", c.WatcherStaleAfter)
 	}
 	return nil
 }
@@ -142,6 +153,7 @@ func WatchedObjects() []client.Object {
 		&coordinationv1.Lease{},
 		&appsv1.Deployment{},
 		&eventsv1.Event{},
+		&corev1.ConfigMap{},
 	}
 }
 
@@ -169,8 +181,9 @@ func StripCached(obj any) (any, error) {
 // every object, and for the shared kinds only what the page needs: the per-GameServer Services and
 // the WebhookGaveUp events (not every Agones event of the namespace). The leader election Lease and
 // the api Deployment are cached by name in the release namespace only, so the role needs no Lease or
-// Deployment access in the game namespace and nothing else in the release namespace. Secrets are not
-// in WatchedObjects and the RBAC has none.
+// Deployment access in the game namespace and nothing else in the release namespace. Of the ConfigMaps
+// only the version watcher's heartbeat is cached, by name. Secrets are not in WatchedObjects and the
+// RBAC has none.
 func CacheOptions(cfg Config) cache.Options {
 	byName := func(name string) cache.ByObject {
 		return cache.ByObject{
@@ -186,6 +199,7 @@ func CacheOptions(cfg Config) cache.Options {
 			&coordinationv1.Lease{}: byName(cfg.LeaderLease),
 			&appsv1.Deployment{}:    byName(cfg.APIDeployment),
 			&eventsv1.Event{}:       {Field: fields.OneTermEqualSelector("reason", EventWebhookGaveUp)},
+			&corev1.ConfigMap{}:     {Field: fields.OneTermEqualSelector("metadata.name", versionwatch.HeartbeatConfigMap)},
 		},
 	}
 }

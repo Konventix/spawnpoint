@@ -19,7 +19,7 @@
 {{- else}}
 <div class="cards">
   {{- range .S.Templates}}
-  <article class="card template{{if and (gt .BufferSize 0) (eq .Ready 0)}} card-bad{{else if or .Drift .PoolExhausted}} card-warn{{end}}">
+  <article class="card template{{if and (gt .BufferSize 0) (eq .Ready 0)}} card-bad{{else if or .Drift .PoolExhausted .Outdated}} card-warn{{end}}">
     <h3><a href="/servers#tpl-{{.Name}}">{{.Name}}</a></h3>
     <div class="numbers">
       <div class="num good"><span class="n">{{.Ready}}</span><span class="l">Ready</span></div>
@@ -31,6 +31,8 @@
       <dt>Active leases</dt><dd>{{.Leases}}</dd>
       <dt>Build</dt><dd>{{if .ActiveBuild}}{{.ActiveBuild}}{{else}}<span class="tag bad">none</span>{{end}}
         {{- if .Drift}} <span class="tag warn" title="newest Verified: {{.LatestVerified}}">drift</span>{{end}}</dd>
+      {{- if .ReportedVersion}}<dt>Version</dt><dd><span class="mono">{{.ReportedVersion}}</span>
+        {{- if .Outdated}} <span class="tag warn" title="{{.OutdatedMessage}}">outdated</span>{{end}}</dd>{{end}}
       <dt>Policy</dt><dd>{{.BuildPolicy}}{{if .PromotedBuild}} → {{.PromotedBuild}}{{end}}</dd>
       {{- if .Condition}}<dt>Ready</dt><dd><span class="tag {{if .ConditionOK}}good{{else}}warn{{end}}">{{.Condition}}</span></dd>{{end}}
       {{- if .PoolExhausted}}<dt>Addresses</dt><dd><span class="tag bad">PoolExhausted</span></dd>{{end}}

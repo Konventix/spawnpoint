@@ -23,7 +23,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -148,6 +150,9 @@ func newScheme(t *testing.T) *runtime.Scheme {
 	if err := spawnpointv1alpha1.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
@@ -209,9 +214,11 @@ func TestRun(t *testing.T) {
 		Spec:       spawnpointv1alpha1.GameBuildSpec{Game: spawnpointv1alpha1.GameCS2, SteamAppID: 730, Branch: branchPublic, BuildID: "20412345"},
 	}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(existing).Build()
+	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	opts := Options{
 		AppInfoFile: filepath.Join("testdata", "app_info_print_730.txt"),
 		Namespace:   testNS, Game: spawnpointv1alpha1.GameCS2, AppID: 730, Branch: "animgraph_2_beta",
+		Now: func() time.Time { return now },
 	}
 	if err := Run(ctx, c, opts); err != nil {
 		t.Fatal(err)
@@ -219,12 +226,48 @@ func TestRun(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: testNS, Name: "cs2-20419876"}, &spawnpointv1alpha1.GameBuild{}); err != nil {
 		t.Fatalf("beta build not created: %v", err)
 	}
+	checkHeartbeat(t, c, Heartbeat{LastSuccess: now, Game: spawnpointv1alpha1.GameCS2, AppID: 730,
+		Branch: "animgraph_2_beta", BuildID: "20419876"})
+
+	// The second run updates the heartbeat in place, also when the GameBuild exists.
+	now = now.Add(5 * time.Minute)
 	opts.Branch = branchPublic
 	if err := Run(ctx, c, opts); err != nil {
 		t.Fatalf("existing build must not be an error: %v", err)
 	}
+	checkHeartbeat(t, c, Heartbeat{LastSuccess: now, Game: spawnpointv1alpha1.GameCS2, AppID: 730,
+		Branch: branchPublic, BuildID: "20412345"})
+
+	// A failed run leaves the heartbeat alone.
 	opts.AppInfoFile = filepath.Join("testdata", "missing.txt")
+	opts.Now = func() time.Time { return now.Add(time.Hour) }
 	if err := Run(ctx, c, opts); err == nil {
 		t.Fatal("want error for missing file")
+	}
+	checkHeartbeat(t, c, Heartbeat{LastSuccess: now, Game: spawnpointv1alpha1.GameCS2, AppID: 730,
+		Branch: branchPublic, BuildID: "20412345"})
+}
+
+func checkHeartbeat(t *testing.T, c client.Client, want Heartbeat) {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNS, Name: HeartbeatConfigMap}, cm); err != nil {
+		t.Fatalf("heartbeat ConfigMap: %v", err)
+	}
+	got, ok := HeartbeatOf(cm)
+	if !ok || !got.LastSuccess.Equal(want.LastSuccess) || got.Game != want.Game || got.AppID != want.AppID ||
+		got.Branch != want.Branch || got.BuildID != want.BuildID {
+		t.Fatalf("heartbeat = %+v (ok %v), want %+v; data %v", got, ok, want, cm.Data)
+	}
+	if cm.Labels[LabelCreatedBy] != "version-watcher" {
+		t.Fatalf("heartbeat labels %v", cm.Labels)
+	}
+}
+
+func TestHeartbeatOfInvalid(t *testing.T) {
+	for _, data := range []map[string]string{nil, {HeartbeatKeyLastSuccess: "yesterday"}} {
+		if _, ok := HeartbeatOf(&corev1.ConfigMap{Data: data}); ok {
+			t.Errorf("HeartbeatOf(%v) ok, want not ok", data)
+		}
 	}
 }

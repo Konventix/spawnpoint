@@ -28,7 +28,10 @@ import (
 // healthy is a snapshot where every check is green.
 func healthy() *snapshot {
 	renew := time.Now()
+	watched := renew.Add(-3 * time.Minute)
 	return &snapshot{
+		Now:           renew,
+		Watcher:       watcherView{Found: true, LastSuccess: &watched, Branch: "public", BuildID: "25738536"},
 		Leader:        leaderView{Found: true, Holder: "c-0", RenewAt: &renew, Duration: 15},
 		API:           apiView{Found: true, Ready: 2, Desired: 2},
 		Templates:     []templateView{{Name: "a", BufferSize: 2, Ready: 2, ActiveBuild: "cs2-2", LatestVerified: "cs2-2", BuildPolicy: "auto"}},
@@ -73,6 +76,21 @@ func TestHealthRules(t *testing.T) {
 		}, "webhooks", StatusWarn, "1 recent give-ups (ServerLease lease-1)"},
 		{"addresses at 90 %", func(s *snapshot) { s.Addresses.Used = 37 }, "addresses", StatusWarn, "37 of 41"},
 		{"pool exhausted", func(s *snapshot) { s.Templates[0].PoolExhausted = true }, "addresses", StatusCrit, "pool exhausted (a)"},
+		{"watcher ran", func(*snapshot) {}, "watcher", StatusOK, "last successful run 3m 00s ago, Steam build 25738536 (public)"},
+		{"no watcher", func(s *snapshot) { s.Watcher = watcherView{} }, "watcher", StatusWarn, "no updater is running"},
+		{"heartbeat without a time", func(s *snapshot) { s.Watcher = watcherView{Found: true, Stale: true} }, "watcher", StatusWarn,
+			"no successful run recorded"},
+		{"watcher stale", func(s *snapshot) {
+			old := s.Now.Add(-2 * time.Hour)
+			s.Watcher.LastSuccess, s.Watcher.Stale = &old, true
+		}, "watcher", StatusWarn, "last successful run 2h 00m ago, Steam build 25738536 (public): the updater is not running"},
+		{"version unchecked", func(*snapshot) {}, "steamversion", StatusOK, "not checked"},
+		{"version current", func(s *snapshot) { s.Templates[0].VersionChecked = true }, "steamversion", StatusOK,
+			"every checked template (1)"},
+		{"version outdated", func(s *snapshot) {
+			s.Templates[0].VersionChecked, s.Templates[0].Outdated = true, true
+			s.Templates[0].OutdatedMessage = "Steam requires version 1.41.8.9, this build reports 1.41.8.8"
+		}, "steamversion", StatusWarn, "a serves cs2-2 (Steam requires version 1.41.8.9, this build reports 1.41.8.8): clients"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := healthy()

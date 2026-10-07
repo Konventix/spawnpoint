@@ -288,6 +288,9 @@ type summaryJSON struct {
 	SteamPool      []phaseCount   `json:"steamPoolByPhase"`
 	Addresses      addressUsage   `json:"addresses"`
 	WebhookGiveUps []gaveUpView   `json:"webhookGiveUps"`
+	VersionWatcher watcherView    `json:"versionWatcher"`
+	// Banners are the warnings on top of every page (version watcher, outdated builds).
+	Banners []string `json:"banners"`
 }
 
 type buildsJSON struct {
@@ -310,7 +313,10 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request, reader client.R
 		Leader: snap.Leader, API: snap.API, Templates: snap.Templates, ServersByState: snap.ServerStates,
 		LeasesByPhase: snap.LeasePhases, SteamPool: snap.AccountPhases, Addresses: snap.Addresses,
 		Builds:         buildsJSON{Total: len(snap.Builds), Latest: snap.LatestBuild, InProgress: snap.BuildsRunning},
-		WebhookGiveUps: snap.GaveUp,
+		WebhookGiveUps: snap.GaveUp, VersionWatcher: snap.Watcher, Banners: snap.Banners,
+	}
+	if out.Banners == nil {
+		out.Banners = []string{}
 	}
 	if out.Templates == nil {
 		out.Templates = []templateView{}

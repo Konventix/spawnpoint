@@ -19,7 +19,9 @@ imagePullSecrets:
 {{- end }}
 ---
 # The watcher only creates GameBuilds (game namespace); "get" lets clients tell AlreadyExists apart
-# from Forbidden.
+# from Forbidden. After each successful run it records the run in the ConfigMap
+# spawnpoint-version-watcher (heartbeat for the controller's metric and the status page): create
+# cannot be limited by name, get and update can.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -31,6 +33,13 @@ rules:
   - apiGroups: [spawnpoint.sxcs.de]
     resources: [gamebuilds]
     verbs: [get, create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [spawnpoint-version-watcher]
+    verbs: [get, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -44,6 +44,8 @@ values:
 | `monitoring.rules.apiErrorRatio` | `0.05` | 5xx share that fires SpawnpointAPIErrors. |
 | `monitoring.rules.goldenPVCFullRatio` | `0.8` | Used share of the golden PVC that fires SpawnpointGoldenPVCFull. |
 | `monitoring.rules.goldenPVCLookback` | `168h` | Window for the last kubelet volume sample of the golden PVC (it is only reported while a build Job mounts it). |
+| `monitoring.rules.versionWatcherStaleAfter` | `30m` | Age of the version watcher's last successful run that fires SpawnpointVersionWatcherStale (it runs every 5 minutes). |
+| `monitoring.rules.buildOutdatedFor` | `30m` | `for` of SpawnpointTemplateBuildOutdated: time for watcher, build and roll after a CS2 update (about 10-15 minutes). |
 | `monitoring.dashboards.enabled` | `true` | One GrafanaDashboard per `files/dashboards/*.json`. |
 | `monitoring.dashboards.folder` | `Spawnpoint` | Grafana folder, by title (the operator creates it). |
 | `monitoring.dashboards.instanceSelector` | `{dashboards: grafana}` | Labels of the Grafana CR. |
@@ -145,8 +147,10 @@ Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's
 | `spawnpoint_builds` | gauge | `game`, `phase` | GameBuilds by phase. |
 | `spawnpoint_builds_deleted_total` | counter | `game`, `phase` | GameBuilds (with their snapshot) the build retention deleted. |
 | `spawnpoint_build_duration_seconds` | histogram | `phase` | Time in `Downloading`, `Snapshotting`, `Verifying` (observed when the build leaves the phase), and `Total` (Job start to Verified). |
+| `spawnpoint_version_watcher_last_success_timestamp_seconds` | gauge | | Unix time of the version watcher's last successful run, from the heartbeat ConfigMap `spawnpoint-version-watcher` in the game namespace; 0 if it never ran there (`versionWatcher.enabled: false`). |
+| `spawnpoint_template_build_up_to_date` | gauge | `template`, `build` | 1 if Steam accepts the `reportedVersion` of the template's active build, 0 if Steam requires a newer one (GameBuild condition `UpToDate`, set by the controller's version check every `controller.steamVersionCheck.interval`); absent while unchecked or with the check off. |
 | `spawnpoint_steam_accounts` | gauge | `phase` | SteamServerAccounts by phase (`Pending` = no Steam account yet). |
-| `spawnpoint_steam_api_errors_total` | counter | `method` | Failed Steam Web API calls. |
+| `spawnpoint_steam_api_errors_total` | counter | `method` | Failed Steam Web API calls of the token pool (`IGameServersService`; the version check's `UpToDateCheck` only logs). |
 | `spawnpoint_webhook_failures_total` | counter | `kind` (`lease`/`build`), `result` (`retry`/`gave_up`) | Failed webhook attempts and events given up on. |
 
 API (`job="spawnpoint-api"`):
@@ -166,7 +170,8 @@ Logs and Game servers dashboards add a `Game namespace` variable `game_namespace
 pods; pick the pair that belongs together (`spawnpoint`/`cs2`, `spawnpoint-dev`/`cs2-dev`).
 
 - **Spawnpoint Overview** (`spawnpoint-overview`): right-now tiles (controller/api up, Ready and
-  Allocated servers, Ready leases, free Steam accounts, templates behind the newest build, firing
+  Allocated servers, Ready leases, free Steam accounts, templates behind the newest build, age of the
+  version watcher's last successful run, templates on a build Steam no longer accepts, firing
   Spawnpoint alerts); leases by phase and template, allocation latency p50/p95; Ready servers against
   the buffer and Allocated per template; installed vs. newest build ID, GameBuilds by phase, median
   phase durations; Steam accounts by phase and API errors; webhook failures; REST API rate by
@@ -284,6 +289,54 @@ A GameBuild went to `Failed` in the last 15 minutes.
 `ServerExited`, `VerificationTimeout`: the test pod's state is in the message). To retry, delete the
 GameBuild; the version watcher (or you) creates it again. The build retention deletes older `Failed`
 builds after its grace period (24h), but never the newest build of a game.
+
+### SpawnpointVersionWatcherStale
+
+The version watcher (CronJob `spawnpoint-version-watcher`, every 5 minutes, spec §6.4) has not
+succeeded for more than `versionWatcherStaleAfter` (30 minutes), or never in this game namespace
+(metric 0: `versionWatcher.enabled: false`, the CronJob is missing). Each successful run writes the
+time and the Steam build it saw into the ConfigMap `spawnpoint-version-watcher` in the game namespace.
+Nothing is broken yet, but the next CS2 update is not built and up-to-date clients cannot join
+(incident 2026-10-07: `cs2-dev` had the watcher off and kept 1.41.8.8 after 1.41.8.9). The status
+page shows the same warning as a banner.
+**What to do:**
+1. `kubectl -n cs2 get configmap spawnpoint-version-watcher -o yaml`: `lastSuccess`, `buildId`. Missing:
+   the watcher never succeeded here.
+2. `kubectl -n spawnpoint get cronjob spawnpoint-version-watcher`. Not found: the release has
+   `versionWatcher.enabled: false`; set it to `true` in the HelmOp values (`kubernetes/fleet-workloads`,
+   `apps/spawnpoint*/`), every release needs its own watcher.
+3. CronJob present: `kubectl -n spawnpoint get jobs -l app.kubernetes.io/component=version-watcher` and the
+   log of the last failed pod (Logs dashboard, container `watcher`; `kubectl logs <pod> -c steamcmd`):
+   steamcmd cannot reach Steam (Steam down, no internet in the LAN: expected, silence it), `Forbidden`
+   (the chart's Role `spawnpoint-version-watcher` in the game namespace is missing a rule), branch or
+   build ID missing in the app info.
+4. Until it runs again, create the build by hand: the current build ID of branch `public` from
+   `steamcmd +login anonymous +app_info_update 1 +app_info_print 730 +quit` (`depots` → `branches` →
+   `public` → `buildid`) or SteamDB, then
+   `kubectl -n cs2 create -f -` with a `GameBuild` `cs2-<buildid>` (`spec: {game: cs2, steamAppId: 730,
+   branch: public, buildId: "<buildid>"}`, spec §5.3). Templates with `buildPolicy: auto` roll once it is
+   `Verified`.
+
+### SpawnpointTemplateBuildOutdated
+
+Steam has rejected the version of a template's active build for more than `buildOutdatedFor`
+(30 minutes): clients with the current CS2 version cannot join its servers. The controller asks
+Steam (`ISteamApps/UpToDateCheck`, `controller.steamVersionCheck.interval`, 10 minutes) for every
+template's active build and writes the answer into the GameBuild condition `UpToDate`; its message
+names the required version ("Steam requires version 1.41.8.9, this build reports 1.41.8.8"). Normally
+the version watcher has created the new GameBuild within 5 minutes and the template rolls within
+about 15; this alert means that did not happen.
+**What to do:**
+1. `kubectl -n cs2 get gamebuild <build> -o jsonpath='{.status.conditions[?(@.type=="UpToDate")].message}'`
+   for the required version, `kubectl -n cs2 get gamebuilds` for a newer build.
+2. No newer GameBuild: the watcher is not running (SpawnpointVersionWatcherStale, same steps) — create
+   `cs2-<buildid>` by hand as described there.
+3. Newer build `Downloading`/`Verifying`: wait (Overview phase durations). `Failed`: see
+   SpawnpointBuildFailed. `Verified` but the template has `buildPolicy: manual`: promote it
+   (`POST /v1/builds/{name}/promote`), between rounds during the LAN.
+4. Allocated servers keep their build until their lease ends; only new leases get the new build.
+   During a LAN without internet the check cannot run and the alert stays as it was; turn the check
+   off with `controller.steamVersionCheck.interval: 0s` if that is permanent.
 
 ### SpawnpointGoldenPVCFull
 

@@ -65,10 +65,11 @@ ui:
   ingress:
     host: spawnpoint-dev.cloud.sxcs.de
 
-# Builds in cs2-dev are created by hand (kubectl apply of a GameBuild); a second watcher next to the
-# production one would download app info twice for the same result.
+# The dev release follows Steam like production: with the watcher off cs2-dev kept 1.41.8.8 after the
+# 1.41.8.9 update (07.10.2026) and up-to-date clients could not join. Fetching the app info twice
+# (prod and dev) costs nothing.
 versionWatcher:
-  enabled: false
+  enabled: true
 
 networkPolicy:
   enabled: true

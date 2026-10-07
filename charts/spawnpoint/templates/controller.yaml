@@ -72,6 +72,7 @@ spec:
             - --image-pull-secrets={{ join "," $names }}
             {{- end }}
             - --steam-token={{ $c.steamToken }}
+            - --steam-version-check-interval={{ $c.steamVersionCheck.interval }}
             {{- with .Values.api }}
             # token-claim and sidecar in the game server pods call the api in the release namespace.
             - --internal-api-url=http://{{ .service.name }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ .internal.port }}

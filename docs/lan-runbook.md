@@ -306,6 +306,12 @@ What happens (spec §6.3, §6.4, §8):
    are never touched by a build change; they run until released or expired.
 5. Alert SpawnpointBuildDrift fires after `buildDriftFor` (60 min default) while the template runs an
    older build than the newest GameBuild; with `manual` it is a reminder, not an error.
+6. Within `controller.steamVersionCheck.interval` (10 min) the controller asks Steam whether the
+   active build is still accepted: the status page shows a banner "Steam version: <template> serves
+   <build> (Steam requires version X, this build reports Y)", and after 30 min
+   SpawnpointTemplateBuildOutdated fires. No new GameBuild at all means the watcher is not running:
+   banner "Version watcher", SpawnpointVersionWatcherStale; create the GameBuild by hand
+   ([operations.md](operations.md#spawnpointversionwatcherstale)).
 
 **[UNTESTED] Client side:** updated Steam clients may be unable to join old-build servers, and players
 who already updated cannot be served until you promote. Whether connected players are dropped when
@@ -426,7 +432,10 @@ Actions:
 ### 3.6a Valve update during a Steam outage
 
 A Valve update during a Steam outage cannot be built (the version watcher and steamcmd need Steam); the
-old build stays active, which is the safe state. Nothing to do until Steam is back.
+old build stays active, which is the safe state. Nothing to do until Steam is back. The watcher's and
+the version check's warnings (status page, SpawnpointVersionWatcherStale) are expected then; the
+version check keeps its last answer. For a LAN without internet set
+`controller.steamVersionCheck.interval: 0s`.
 
 ### 3.7 Renew for overtime
 
@@ -514,7 +523,7 @@ Alert runbooks: [operations.md section 4](operations.md#4-alerts).
 | Many `lease.failed` at once | node status (3.8), `GameServerLost` | Platform team, resume from TMT2 backups |
 | One match lost its server | lease `Allocated` reason, pod events (3.4) | New lease, TMT2 round backups |
 | Server vanished mid-match, lease `Expired` | `status.expiresAt` | TTL too short: raise `maxTTLSeconds`, renew earlier (3.7) |
-| Valve update, players cannot join | `kubectl -n cs2 get gb`, active build vs newest | Promote between rounds (3.3); [SpawnpointBuildDrift](operations.md#spawnpointbuilddrift) |
+| Valve update, players cannot join | Status page banner "Steam version"; `kubectl -n cs2 get gb`, active build vs newest | Promote between rounds (3.3); no new build: create it by hand; [SpawnpointTemplateBuildOutdated](operations.md#spawnpointtemplatebuildoutdated), [SpawnpointVersionWatcherStale](operations.md#spawnpointversionwatcherstale), [SpawnpointBuildDrift](operations.md#spawnpointbuilddrift) |
 | New build not `Verified` | `kubectl -n cs2 describe gb`; `<build>-verify` Pending | Free a slot; [SpawnpointBuildFailed](operations.md#spawnpointbuildfailed) |
 | Build job `Pending` | `kubectl -n cs2 describe pod <build>-build` | Do not add the game server toleration; other nodes need 500m/1Gi |
 | Steam errors, accounts `Failed` | `kubectl -n cs2 get ssa`, controller log | 3.6; [SpawnpointSteamAPIErrors](operations.md#spawnpointsteamapierrors), [SpawnpointSteamAccountsFailed](operations.md#spawnpointsteamaccountsfailed) |

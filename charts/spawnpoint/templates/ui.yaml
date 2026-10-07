@@ -50,6 +50,7 @@ spec:
             - --ui-address-pool-size={{ $u.addressPoolSize }}
             - --ui-timezone={{ $u.timeZone }}
             - --ui-refresh={{ $u.refresh }}
+            - --ui-version-watcher-stale-after={{ $u.versionWatcherStaleAfter }}
             {{- include "spawnpoint.logArgs" . | nindent 12 }}
             {{- range $u.extraArgs }}
             - {{ . | quote }}

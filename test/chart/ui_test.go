@@ -150,7 +150,16 @@ func checkUINetworkPolicyAndRole(t *testing.T, objs []object) {
 	for _, name := range []string{"spawnpoint-ui", "spawnpoint-ui-release"} {
 		var role rbacv1.Role
 		into(t, mustFind(t, objs, "Role", name), &role)
-		for _, tr := range triples(role.Rules) {
+		// Of the ConfigMaps only the version watcher's heartbeat, by name (no credentials in it).
+		var rules []rbacv1.PolicyRule
+		for _, r := range role.Rules {
+			if name == "spawnpoint-ui" && slices.Equal(r.Resources, []string{"configmaps"}) &&
+				slices.Equal(r.ResourceNames, []string{"spawnpoint-version-watcher"}) {
+				continue
+			}
+			rules = append(rules, r)
+		}
+		for _, tr := range triples(rules) {
 			verb := tr[strings.LastIndex(tr, ":")+1:]
 			if strings.Contains(tr, "secrets") || strings.Contains(tr, "pods") || strings.Contains(tr, "configmaps") ||
 				!slices.Contains([]string{"get", "list", "watch"}, verb) {

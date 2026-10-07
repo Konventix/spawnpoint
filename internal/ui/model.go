@@ -37,6 +37,7 @@ import (
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
 	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 )
 
 // snapshot is everything the pages show, read once per request from the cache. Only fields that
@@ -61,6 +62,10 @@ type snapshot struct {
 	Leader        leaderView
 	API           apiView
 	GaveUp        []gaveUpView
+	Watcher       watcherView
+	// Banners are the warnings shown on top of every page: version watcher stale or missing, a
+	// template serving a build Steam no longer accepts (clients cannot join).
+	Banners []string
 }
 
 type phaseCount struct {
@@ -87,6 +92,14 @@ type templateView struct {
 	ConditionOK   bool   `json:"conditionOk"`
 	PoolExhausted bool   `json:"poolExhausted"`
 	Leases        int    `json:"activeLeases"`
+	// ReportedVersion is the active build's reportedVersion.
+	ReportedVersion string `json:"reportedVersion,omitempty"`
+	// Outdated: Steam requires a newer version than the active build's (condition UpToDate False);
+	// OutdatedMessage is the condition's message ("Steam requires version ..., this build reports ...").
+	Outdated        bool   `json:"outdated"`
+	OutdatedMessage string `json:"outdatedMessage,omitempty"`
+	// VersionChecked: the active build has the condition UpToDate (the controller's version check ran).
+	VersionChecked bool `json:"versionChecked"`
 }
 
 type serverGroup struct {
@@ -187,6 +200,15 @@ type apiView struct {
 	Found   bool  `json:"found"`
 	Ready   int32 `json:"ready"`
 	Desired int32 `json:"desired"`
+}
+
+// watcherView is the version watcher's heartbeat (ConfigMap spawnpoint-version-watcher).
+type watcherView struct {
+	Found       bool       `json:"found"`
+	LastSuccess *time.Time `json:"lastSuccess,omitempty"`
+	Branch      string     `json:"branch,omitempty"`
+	BuildID     string     `json:"buildId,omitempty"`
+	Stale       bool       `json:"stale"`
 }
 
 type gaveUpView struct {
@@ -312,6 +334,11 @@ func collect(ctx context.Context, r client.Reader, cfg Config, now time.Time) (*
 	if leaderErr != nil && !apierrors.IsNotFound(leaderErr) {
 		return nil, fmt.Errorf("get Lease %s: %w", cfg.LeaderLease, leaderErr)
 	}
+	var heartbeat corev1.ConfigMap
+	watcherErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: versionwatch.HeartbeatConfigMap}, &heartbeat)
+	if watcherErr != nil && !apierrors.IsNotFound(watcherErr) {
+		return nil, fmt.Errorf("get ConfigMap %s: %w", versionwatch.HeartbeatConfigMap, watcherErr)
+	}
 	var apiDeploy appsv1.Deployment
 	apiErr := r.Get(ctx, client.ObjectKey{Namespace: cfg.Release(), Name: cfg.APIDeployment}, &apiDeploy)
 	if apiErr != nil && !apierrors.IsNotFound(apiErr) {
@@ -366,8 +393,26 @@ func collect(ctx context.Context, r client.Reader, cfg Config, now time.Time) (*
 		}
 	}
 	s.GaveUp = gaveUpOf(events.Items, now.Add(-cfg.WebhookWindow))
+	if watcherErr == nil {
+		s.Watcher = watcherOf(&heartbeat, now, cfg.WatcherStaleAfter)
+	}
 	s.Health = evaluate(s)
+	for _, c := range s.Health.Checks {
+		if c.Status != StatusOK && (c.Name == checkNameWatcher || c.Name == checkNameSteamVersion) {
+			s.Banners = append(s.Banners, c.Title+": "+c.Message)
+		}
+	}
 	return s, nil
+}
+
+func watcherOf(cm *corev1.ConfigMap, now time.Time, staleAfter time.Duration) watcherView {
+	v := watcherView{Found: true, Stale: true}
+	if hb, ok := versionwatch.HeartbeatOf(cm); ok {
+		t := hb.LastSuccess
+		v.LastSuccess, v.Branch, v.BuildID = &t, hb.Branch, hb.BuildID
+		v.Stale = now.Sub(t) > staleAfter
+	}
+	return v
 }
 
 func leaderOf(l *coordinationv1.Lease, found bool, now time.Time) leaderView {
@@ -559,8 +604,10 @@ func accountsOf(items []spawnpointv1alpha1.SteamServerAccount) ([]accountView, [
 func templatesOf(items []spawnpointv1alpha1.ServerTemplate, builds []spawnpointv1alpha1.GameBuild,
 	fleets []agonesv1.Fleet, servers []serverView, leases []leaseView) []templateView {
 	newestVerified := map[string]*spawnpointv1alpha1.GameBuild{}
+	buildsByName := map[string]*spawnpointv1alpha1.GameBuild{}
 	for i := range builds {
 		gb := &builds[i]
+		buildsByName[gb.Name] = gb
 		if gb.Status.Phase != spawnpointv1alpha1.GameBuildPhaseVerified || gb.DeletionTimestamp != nil {
 			continue
 		}
@@ -593,6 +640,15 @@ func templatesOf(items []spawnpointv1alpha1.ServerTemplate, builds []spawnpointv
 			v.Condition, v.ConditionOK = c.Reason, c.Status == metav1.ConditionTrue
 		}
 		v.PoolExhausted = meta.IsStatusConditionTrue(t.Status.Conditions, "PoolExhausted")
+		if gb := buildsByName[v.ActiveBuild]; gb != nil {
+			v.ReportedVersion = gb.Status.ReportedVersion
+			if c := meta.FindStatusCondition(gb.Status.Conditions, spawnpointv1alpha1.GameBuildConditionUpToDate); c != nil {
+				v.VersionChecked = true
+				if c.Status == metav1.ConditionFalse {
+					v.Outdated, v.OutdatedMessage = true, c.Message
+				}
+			}
+		}
 		for _, gs := range servers {
 			if gs.Template != t.Name {
 				continue

@@ -49,6 +49,11 @@ const (
 	GameBuildConditionSnapshotReady = "SnapshotReady"
 	// GameBuildConditionVerified is True once the verification run passed.
 	GameBuildConditionVerified = "Verified"
+	// GameBuildConditionUpToDate is True while Steam accepts the build's reportedVersion
+	// (ISteamApps/UpToDateCheck) and False once Steam requires a newer one (clients of the current
+	// version cannot join). The controller's version check sets it on the templates' active builds
+	// only, every --steam-version-check-interval (spec §6.4); without a check it is absent.
+	GameBuildConditionUpToDate = "UpToDate"
 )
 
 // GameBuildName returns the conventional object name for a build, "<game>-<buildID>"
@@ -123,7 +128,7 @@ type GameBuildStatus struct {
 
 	// conditions represent the current state of the GameBuild resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	// Types used: Downloaded, SnapshotReady, Verified.
+	// Types used: Downloaded, SnapshotReady, Verified, UpToDate.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -24,6 +24,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -57,6 +58,12 @@ var (
 		[]string{metricLabelGame}, nil)
 	buildsDesc = prometheus.NewDesc("spawnpoint_builds",
 		"Number of GameBuilds by game and phase.", []string{metricLabelGame, metricLabelPhase}, nil)
+	// Only while the active build has the condition UpToDate (the version check ran on it): a
+	// series per template and active build, so a new build replaces the series.
+	buildUpToDateDesc = prometheus.NewDesc("spawnpoint_template_build_up_to_date",
+		"1 if Steam accepts the reportedVersion of the template's active build, 0 if Steam requires a newer version "+
+			"(condition UpToDate of the GameBuild, --steam-version-check-interval); absent while unchecked.",
+		[]string{metricLabelTemplate, "build"}, nil)
 )
 
 // buildPhases are reported for every game that has a build, zero if none is in that phase.
@@ -126,7 +133,8 @@ type templateCollector struct {
 
 // NewTemplateCollector returns the collector of spawnpoint_ready_servers,
 // spawnpoint_allocated_servers, spawnpoint_template_buffer_size, spawnpoint_template_max_servers,
-// spawnpoint_build_installed, spawnpoint_build_latest and spawnpoint_builds over namespace.
+// spawnpoint_build_installed, spawnpoint_build_latest, spawnpoint_builds and
+// spawnpoint_template_build_up_to_date over namespace.
 // maxReplicas is --fleet-max-replicas.
 func NewTemplateCollector(reader client.Reader, namespace string, maxReplicas int32) prometheus.Collector {
 	return &templateCollector{reader: reader, namespace: namespace, maxReplicas: maxReplicas}
@@ -140,7 +148,7 @@ func RegisterTemplateMetrics(reader client.Reader, namespace string, maxReplicas
 
 func (c *templateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, maxServersDesc,
-		buildInstalledDesc, buildLatestDesc, buildsDesc} {
+		buildInstalledDesc, buildLatestDesc, buildsDesc, buildUpToDateDesc} {
 		ch <- d
 	}
 }
@@ -182,14 +190,19 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 
 	templates := &spawnpointv1alpha1.ServerTemplateList{}
 	if err := c.reader.List(ctx, templates, client.InNamespace(c.namespace)); err != nil {
-		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, maxServersDesc, buildInstalledDesc} {
+		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, maxServersDesc,
+			buildInstalledDesc, buildUpToDateDesc} {
 			ch <- prometheus.NewInvalidMetric(d, err)
 		}
 		return
 	}
 	buildIDs := map[string]string{}
+	upToDate := map[string]metav1.ConditionStatus{}
 	for _, b := range builds.Items {
 		buildIDs[b.Name] = b.Spec.BuildID
+		if c := meta.FindStatusCondition(b.Status.Conditions, spawnpointv1alpha1.GameBuildConditionUpToDate); c != nil {
+			upToDate[b.Name] = c.Status
+		}
 	}
 	for _, t := range templates.Items {
 		ch <- prometheus.MustNewConstMetric(readyServersDesc, prometheus.GaugeValue, float64(t.Status.ReadyReplicas), t.Name)
@@ -200,6 +213,12 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 			float64(max(c.maxReplicas, bufferSize(&t))), t.Name)
 		ch <- prometheus.MustNewConstMetric(buildInstalledDesc, prometheus.GaugeValue,
 			installedBuildID(t, buildIDs), t.Name, string(t.Spec.Game), string(t.Spec.BuildPolicy))
+		switch upToDate[t.Status.ActiveBuild] {
+		case metav1.ConditionTrue:
+			ch <- prometheus.MustNewConstMetric(buildUpToDateDesc, prometheus.GaugeValue, 1, t.Name, t.Status.ActiveBuild)
+		case metav1.ConditionFalse:
+			ch <- prometheus.MustNewConstMetric(buildUpToDateDesc, prometheus.GaugeValue, 0, t.Name, t.Status.ActiveBuild)
+		}
 	}
 }
 

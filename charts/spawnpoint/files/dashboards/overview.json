@@ -134,7 +134,7 @@
       "gridPos": {
         "x": 0,
         "y": 1,
-        "w": 3,
+        "w": 2,
         "h": 4
       }
     },
@@ -197,9 +197,9 @@
       "description": "api replicas answering /metrics.",
       "id": 3,
       "gridPos": {
-        "x": 3,
+        "x": 2,
         "y": 1,
-        "w": 3,
+        "w": 2,
         "h": 4
       }
     },
@@ -258,9 +258,9 @@
       "description": "Idle game servers over all templates, ready for a lease.",
       "id": 4,
       "gridPos": {
-        "x": 6,
+        "x": 4,
         "y": 1,
-        "w": 3,
+        "w": 2,
         "h": 4
       }
     },
@@ -318,9 +318,9 @@
       },
       "id": 5,
       "gridPos": {
-        "x": 9,
+        "x": 6,
         "y": 1,
-        "w": 3,
+        "w": 2,
         "h": 4
       }
     },
@@ -378,9 +378,9 @@
       },
       "id": 6,
       "gridPos": {
-        "x": 12,
+        "x": 8,
         "y": 1,
-        "w": 3,
+        "w": 2,
         "h": 4
       }
     },
@@ -443,7 +443,7 @@
       "description": "Free SteamServerAccounts (GSLTs) for the next game server.",
       "id": 7,
       "gridPos": {
-        "x": 15,
+        "x": 10,
         "y": 1,
         "w": 3,
         "h": 4
@@ -507,6 +507,153 @@
       },
       "description": "Templates whose active build is older than the newest GameBuild.",
       "id": 8,
+      "gridPos": {
+        "x": 13,
+        "y": 1,
+        "w": 2,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Version watcher last run",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "expr": "time() - max(spawnpoint_version_watcher_last_success_timestamp_seconds{job=\"spawnpoint-controller\", namespace=\"$namespace\"})",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "range",
+              "options": {
+                "from": 1000000000,
+                "to": null,
+                "result": {
+                  "text": "never",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "description": "Age of the version watcher's last successful run (heartbeat ConfigMap spawnpoint-version-watcher in the game namespace). \"never\": no watcher in this release (versionWatcher.enabled false), new CS2 builds are not picked up.",
+      "id": 37,
+      "gridPos": {
+        "x": 15,
+        "y": 1,
+        "w": 3,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Outdated builds",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "expr": "count(max by (template, build) (spawnpoint_template_build_up_to_date{job=\"spawnpoint-controller\", namespace=\"$namespace\"}) == 0) or vector(0)",
+          "legendFormat": "__auto",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "description": "Templates whose active build Steam no longer accepts (UpToDateCheck, GameBuild condition UpToDate): clients with the current CS2 version cannot join.",
+      "id": 38,
       "gridPos": {
         "x": 18,
         "y": 1,

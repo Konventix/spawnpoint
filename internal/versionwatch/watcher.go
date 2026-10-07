@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,6 +41,8 @@ type Options struct {
 	Game        spawnpointv1alpha1.Game
 	AppID       int32
 	Branch      string
+	// Now returns the time recorded in the heartbeat. Nil means time.Now.
+	Now func() time.Time
 }
 
 // EnsureGameBuild makes sure GameBuild "<game>-<buildID>" exists in the namespace. It returns true
@@ -74,7 +77,9 @@ func EnsureGameBuild(ctx context.Context, c client.Client, namespace string, gam
 	return true, nil
 }
 
-// Run reads the app info file, extracts the branch's build ID and ensures the GameBuild exists.
+// Run reads the app info file, extracts the branch's build ID, ensures the GameBuild exists and
+// records the run in HeartbeatConfigMap. A run that fails before records nothing, so the heartbeat
+// goes stale and the controller's metric and the status page show it.
 func Run(ctx context.Context, c client.Client, o Options) error {
 	log := logf.FromContext(ctx)
 	out, err := os.ReadFile(o.AppInfoFile)
@@ -99,5 +104,10 @@ func Run(ctx context.Context, c client.Client, o Options) error {
 	} else {
 		log.Info("GameBuild for current Steam build exists", "gamebuild", name, "branch", o.Branch, "buildId", buildID)
 	}
-	return nil
+	now := time.Now
+	if o.Now != nil {
+		now = o.Now
+	}
+	return RecordHeartbeat(ctx, c, o.Namespace, Heartbeat{LastSuccess: now(), Game: o.Game, AppID: o.AppID,
+		Branch: o.Branch, BuildID: buildID})
 }

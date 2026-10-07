@@ -51,6 +51,8 @@ func bindUIFlags(fs *flag.FlagSet) *uiOptions {
 		"UI: how far back WebhookGaveUp events count as recent.")
 	fs.DurationVar(&o.Config.Refresh, "ui-refresh", ui.DefaultRefresh,
 		"UI: auto-refresh interval of the pages (at least 5s).")
+	fs.DurationVar(&o.Config.WatcherStaleAfter, "ui-version-watcher-stale-after", ui.DefaultWatcherStaleAfter,
+		"UI: warn when the version watcher's last successful run (ConfigMap spawnpoint-version-watcher) is older.")
 	fs.StringVar(&o.timeZone, "ui-timezone", ui.DefaultTimeZone, "UI: IANA time zone of the displayed times.")
 	return o
 }

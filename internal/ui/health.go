@@ -19,6 +19,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Status is one light of the traffic light.
@@ -53,6 +54,12 @@ func (s Status) Label() string {
 	}
 }
 
+// Names of the checks that also show as a banner on every page.
+const (
+	checkNameWatcher      = "watcher"
+	checkNameSteamVersion = "steamversion"
+)
+
 type check struct {
 	Name    string `json:"name"`
 	Title   string `json:"title"`
@@ -76,6 +83,8 @@ func evaluate(s *snapshot) health {
 		checkBuilds(s.Templates, s.LatestBuild),
 		checkWebhooks(s.GaveUp),
 		checkAddresses(s.Addresses, s.Templates),
+		checkVersionWatcher(s.Watcher, s.Now),
+		checkSteamVersion(s.Templates),
 	}
 	h := health{Status: StatusOK, Checks: checks}
 	for _, c := range checks {
@@ -242,6 +251,54 @@ func checkAddresses(a addressUsage, templates []templateView) check {
 		c.Status, c.Message = StatusWarn, msg
 	default:
 		c.Status, c.Message = StatusOK, msg
+	}
+	return c
+}
+
+// checkVersionWatcher: without a successful version watcher run (CronJob disabled, missing or
+// failing) a new CS2 build is never picked up and up-to-date clients cannot join after the next
+// Steam update (spec §6.4, alert SpawnpointVersionWatcherStale).
+func checkVersionWatcher(w watcherView, now time.Time) check {
+	c := check{Name: checkNameWatcher, Title: "Version watcher"}
+	seen := ""
+	if w.BuildID != "" {
+		seen = fmt.Sprintf(", Steam build %s (%s)", w.BuildID, w.Branch)
+	}
+	switch {
+	case !w.Found || w.LastSuccess == nil:
+		c.Status, c.Message = StatusWarn, "no successful run recorded: no updater is running (versionWatcher.enabled false or the "+
+			"CronJob fails), new CS2 builds are not picked up"
+	case w.Stale:
+		c.Status, c.Message = StatusWarn, "last successful run "+relative(w.LastSuccess.Sub(now))+seen+
+			": the updater is not running, new CS2 builds are not picked up"
+	default:
+		c.Status, c.Message = StatusOK, "last successful run "+relative(w.LastSuccess.Sub(now))+seen
+	}
+	return c
+}
+
+// checkSteamVersion: a template whose active build Steam no longer accepts (GameBuild condition
+// UpToDate False, the controller's version check) serves a version up-to-date clients cannot join
+// (alert SpawnpointTemplateBuildOutdated).
+func checkSteamVersion(templates []templateView) check {
+	c := check{Name: checkNameSteamVersion, Title: "Steam version"}
+	var outdated []string
+	checked := 0
+	for _, t := range templates {
+		if t.VersionChecked {
+			checked++
+		}
+		if t.Outdated {
+			outdated = append(outdated, fmt.Sprintf("%s serves %s (%s)", t.Name, t.ActiveBuild, t.OutdatedMessage))
+		}
+	}
+	switch {
+	case len(outdated) > 0:
+		c.Status, c.Message = StatusWarn, strings.Join(outdated, "; ")+": clients with the current version cannot join"
+	case checked == 0:
+		c.Status, c.Message = StatusOK, "not checked (--steam-version-check-interval 0, or no verified active build yet)"
+	default:
+		c.Status, c.Message = StatusOK, fmt.Sprintf("Steam accepts the active build of every checked template (%d)", checked)
 	}
 	return c
 }

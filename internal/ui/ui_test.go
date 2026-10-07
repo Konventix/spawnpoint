@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
 )
 
 // Values that must never appear on a page: the RCON password annotation of a GameServer, the
@@ -164,6 +165,21 @@ func seedIn(t *testing.T, ns, rel string, now time.Time) {
 	build(t, ns, "100", spawnpointv1alpha1.GameBuildPhaseVerified, now.Add(-48*time.Hour))
 	build(t, ns, "200", spawnpointv1alpha1.GameBuildPhaseVerified, now.Add(-2*time.Hour))
 	build(t, ns, "300", spawnpointv1alpha1.GameBuildPhaseDownloading, now.Add(-3*time.Minute))
+	// The controller's version check found the active build outdated.
+	outdated := &spawnpointv1alpha1.GameBuild{}
+	if err := k8s.Get(ctx(), client.ObjectKey{Namespace: ns, Name: "cs2-100"}, outdated); err != nil {
+		t.Fatal(err)
+	}
+	outdated.Status.Conditions = []metav1.Condition{{Type: spawnpointv1alpha1.GameBuildConditionUpToDate,
+		Status: metav1.ConditionFalse, Reason: "SteamRequiresNewer", LastTransitionTime: metav1.NewTime(now),
+		Message: "Steam requires version 1.40.200, this build reports 1.40.100"}}
+	updateStatus(t, outdated)
+	// The version watcher ran 2 minutes ago; a decoy ConfigMap the cache must not pick up.
+	if err := versionwatch.RecordHeartbeat(ctx(), k8s, ns, versionwatch.Heartbeat{LastSuccess: now.Add(-2 * time.Minute),
+		Game: spawnpointv1alpha1.GameCS2, AppID: 730, Branch: "public", BuildID: "300"}); err != nil {
+		t.Fatal(err)
+	}
+	create(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: ns}, Data: map[string]string{"k": "v"}})
 
 	tpl := &spawnpointv1alpha1.ServerTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "cs2-competitive", Namespace: ns},
@@ -351,7 +367,10 @@ func TestPages(t *testing.T) {
 			"cs2-competitive runs cs2-100, newest is cs2-200", "build cs2-300 in progress (Downloading)",
 			"1 recent give-ups (ServerLease lease-bbbbbbbbbbbbbbbb)", "2 of 41 in use, 1 waiting", "1 Free, 1 Assigned",
 			`<span class="n">1</span><span class="l">Ready</span>`, `<span class="n">3</span><span class="l">Total</span>`,
-			`<progress value="2" max="41">`}},
+			`<progress value="2" max="41">`, "last successful run 2m 00s ago, Steam build 300 (public)",
+			`<p class="alert warn" role="alert" data-banner>Steam version: cs2-competitive serves cs2-100 (Steam requires version ` +
+				`1.40.200, this build reports 1.40.100): clients with the current version cannot join</p>`,
+			`<span class="tag warn" title="Steam requires version 1.40.200, this build reports 1.40.100">outdated</span>`}},
 		{"/servers", []string{"cs2-competitive-abcde-22222", "10.99.142.112:27015", "konventix.match-id=4711",
 			"lease-aaaaaaaaaaaaaaaa", "node-gs-1", "waiting for IP", "Allocated"}},
 		{"/leases", []string{"lease-aaaaaaaaaaaaaaaa", "lease-bbbbbbbbbbbbbbbb", "10.99.142.112:27015", "TV 10.99.142.112:27020",
@@ -463,7 +482,7 @@ func TestSummary(t *testing.T) {
 		status[c.Name] = c.Status
 	}
 	want := map[string]Status{"controller": StatusOK, "api": StatusOK, "servers": StatusOK, "steam": StatusOK,
-		"builds": StatusWarn, "webhooks": StatusWarn, "addresses": StatusOK}
+		"builds": StatusWarn, "webhooks": StatusWarn, "addresses": StatusOK, "watcher": StatusOK, "steamversion": StatusWarn}
 	if !reflect.DeepEqual(status, want) || s.Health.Status != StatusWarn {
 		t.Errorf("health %s %v, want warn %v", s.Health.Status, status, want)
 	}
@@ -491,6 +510,18 @@ func TestSummary(t *testing.T) {
 	if !s.Leader.Found || s.Leader.Expired || s.Leader.Holder != "spawnpoint-controller-7d9f-x2x" {
 		t.Errorf("leader %+v", s.Leader)
 	}
+	checkSummaryVersions(t, s)
+}
+
+// checkSummaryVersions checks the version watcher heartbeat and the outdated active build of seed.
+func checkSummaryVersions(t *testing.T, s summaryJSON) {
+	t.Helper()
+	if !s.VersionWatcher.Found || s.VersionWatcher.Stale || s.VersionWatcher.BuildID != "300" || len(s.Banners) != 1 {
+		t.Errorf("version watcher %+v, banners %q", s.VersionWatcher, s.Banners)
+	}
+	if len(s.Templates) != 1 || !s.Templates[0].Outdated || !s.Templates[0].VersionChecked || s.Templates[0].ReportedVersion != "1.40.100" {
+		t.Errorf("template versions %+v", s.Templates)
+	}
 }
 
 // An empty namespace renders (no controller, no api: critical) without errors.
@@ -504,7 +535,8 @@ func TestEmptyNamespace(t *testing.T) {
 		}
 	}
 	_, _, body := h.get(http.MethodGet, "/")
-	for _, w := range []string{"Action needed", "no leader election Lease", "api Deployment not found", "No ServerTemplate", "no GameBuild yet"} {
+	for _, w := range []string{"Action needed", "no leader election Lease", "api Deployment not found", "No ServerTemplate", "no GameBuild yet",
+		`data-banner>Version watcher: no successful run recorded: no updater is running`} {
 		if !strings.Contains(body, w) {
 			t.Errorf("overview lacks %q", w)
 		}
@@ -638,6 +670,7 @@ func TestCache(t *testing.T) {
 	if err := c.List(cctx, &leases); err != nil || len(leases.Items) != 1 || leases.Items[0].Namespace != rel {
 		t.Errorf("cached Leases %v (%v), want only the leader Lease in the release namespace", leases.Items, err)
 	}
+	checkCachedConfigMaps(t, cctx, c)
 	var builds spawnpointv1alpha1.GameBuildList
 	if err := c.List(cctx, &builds); err != nil {
 		t.Fatal(err)
@@ -659,6 +692,15 @@ func TestCache(t *testing.T) {
 	_, _, body := h.get(http.MethodGet, "/")
 	if !strings.Contains(body, "leader spawnpoint-controller-7d9f-x2x") || !strings.Contains(body, "2 of 2 api pods ready") {
 		t.Errorf("overview from the cache lacks leader or api")
+	}
+}
+
+// checkCachedConfigMaps: of the ConfigMaps the cache holds only the version watcher's heartbeat.
+func checkCachedConfigMaps(t *testing.T, cctx context.Context, c client.Reader) {
+	t.Helper()
+	var cms corev1.ConfigMapList
+	if err := c.List(cctx, &cms); err != nil || len(cms.Items) != 1 || cms.Items[0].Name != versionwatch.HeartbeatConfigMap {
+		t.Errorf("cached ConfigMaps %v (%v), want only the version watcher's heartbeat", cms.Items, err)
 	}
 }
 

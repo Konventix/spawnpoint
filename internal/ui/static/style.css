@@ -204,6 +204,7 @@ progress { width: 100%; height: 0.8rem; accent-color: var(--accent); }
 }
 .alert { padding: 0.8rem 1rem; border-radius: var(--radius); font-weight: 600; }
 .alert.bad { color: var(--bad); background: var(--bad-bg); }
+.alert.warn { color: var(--warn); background: var(--warn-bg); margin: 0.5rem 0; overflow-wrap: anywhere; }
 
 /* Filter chips */
 .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }

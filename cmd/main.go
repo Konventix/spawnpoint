@@ -271,6 +271,10 @@ func main() {
 		"Controller: how long an account stays above the pool's target before it is deleted.")
 	flag.DurationVar(&poolCfg.SyncInterval, "steam-sync-interval", controller.DefaultSteamSyncInterval,
 		"Controller: how often every account is compared with the Steam Web API (GetAccountList).")
+	var versionCheckInterval time.Duration
+	flag.DurationVar(&versionCheckInterval, "steam-version-check-interval", controller.DefaultSteamVersionCheckInterval,
+		"Controller: how often the active build of every template is checked against Steam (ISteamApps/UpToDateCheck, "+
+			"no key needed; GameBuild condition UpToDate). 0 turns the check off (offline LAN).")
 	flag.StringVar(&fleetCfg.InternalAPIURL, "internal-api-url", controller.DefaultInternalAPIURL,
 		"Controller, token-claim and sidecar: base URL of the api role's internal endpoints, as the game server pods "+
 			"reach it: http://<api Service>.<release namespace>.svc.cluster.local:<port>.")
@@ -628,6 +632,30 @@ func main() {
 	if err := controller.RegisterTemplateMetrics(mgr.GetClient(), namespace, fleetCfg.MaxReplicas); err != nil {
 		setupLog.Error(err, "Failed to register template and build metrics")
 		os.Exit(1)
+	}
+	if err := controller.RegisterVersionWatcherMetrics(mgr.GetAPIReader(), namespace); err != nil {
+		setupLog.Error(err, "Failed to register version watcher metrics")
+		os.Exit(1)
+	}
+	if versionCheckInterval > 0 {
+		checker, err := steam.NewVersionChecker(steamURL, nil)
+		if err != nil {
+			setupLog.Error(err, "Invalid Steam Web API configuration")
+			os.Exit(2)
+		}
+		if err := mgr.Add(&controller.BuildVersionChecker{
+			Client:    mgr.GetClient(),
+			Namespace: namespace,
+			Steam:     checker,
+			Interval:  versionCheckInterval,
+			Log:       ctrl.Log.WithName("version-check"),
+		}); err != nil {
+			setupLog.Error(err, "Failed to add the Steam version check")
+			os.Exit(1)
+		}
+		setupLog.Info("Steam version check enabled", "interval", versionCheckInterval, "steamApiUrl", steamURL)
+	} else {
+		setupLog.Info("Steam version check disabled (--steam-version-check-interval=0)")
 	}
 	// +kubebuilder:scaffold:builder
 

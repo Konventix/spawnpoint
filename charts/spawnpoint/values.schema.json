@@ -179,6 +179,13 @@
           }
         },
         "steamToken": {"type": "string", "enum": ["required", "disabled"]},
+        "steamVersionCheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "interval": {"$ref": "#/definitions/duration"}
+          }
+        },
         "extraArgs": {"$ref": "#/definitions/stringList"},
         "extraEnv": {"type": "array"},
         "resources": {"$ref": "#/definitions/resources"},
@@ -241,6 +248,7 @@
         "addressPoolSize": {"type": "integer", "minimum": 1, "maximum": 65536},
         "timeZone": {"type": "string", "minLength": 1},
         "refresh": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"},
+        "versionWatcherStaleAfter": {"$ref": "#/definitions/duration"},
         "service": {
           "type": "object",
           "additionalProperties": false,
@@ -314,7 +322,9 @@
             "noReadyServersFor": {"$ref": "#/definitions/duration"},
             "apiErrorRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
             "goldenPVCFullRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-            "goldenPVCLookback": {"$ref": "#/definitions/duration"}
+            "goldenPVCLookback": {"$ref": "#/definitions/duration"},
+            "versionWatcherStaleAfter": {"$ref": "#/definitions/duration"},
+            "buildOutdatedFor": {"$ref": "#/definitions/duration"}
           }
         },
         "dashboards": {

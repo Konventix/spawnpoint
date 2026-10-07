@@ -644,3 +644,24 @@ func checkPod(t *testing.T, name string, spec corev1.PodSpec) {
 		}
 	}
 }
+
+// The version watcher's Role (game namespace): GameBuilds, and of the ConfigMaps only its heartbeat
+// spawnpoint-version-watcher by name (create cannot be limited by name, spec §6.4).
+func TestVersionWatcherRole(t *testing.T) {
+	objs := render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml")
+	var role rbacv1.Role
+	into(t, mustFind(t, objs, "Role", "spawnpoint-version-watcher"), &role)
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{"spawnpoint.sxcs.de"}, Resources: []string{"gamebuilds"}, Verbs: []string{"get", "create"}},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"spawnpoint-version-watcher"},
+			Verbs: []string{"get", "update"}},
+	}
+	if !reflect.DeepEqual(role.Rules, want) {
+		t.Errorf("Role spawnpoint-version-watcher rules %+v, want %+v", role.Rules, want)
+	}
+	off := render(t, "spawnpoint", chartDir+"/ci/prod-values.yaml", writeValues(t, "versionWatcher: {enabled: false}"))
+	if _, ok := find(t, off, "Role", "spawnpoint-version-watcher"); ok {
+		t.Error("versionWatcher.enabled=false still renders the Role")
+	}
+}

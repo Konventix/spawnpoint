@@ -19,6 +19,14 @@ rules:
   - apiGroups: ["spawnpoint.sxcs.de"]
     resources: ["gamebuilds"]
     verbs: ["get", "create"]
+  # Heartbeat of every successful run (ConfigMap spawnpoint-version-watcher, spec §6.4).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["spawnpoint-version-watcher"]
+    verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

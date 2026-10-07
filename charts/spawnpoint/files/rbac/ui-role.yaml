@@ -7,6 +7,16 @@ metadata:
 rules:
 - apiGroups:
   - ""
+  resourceNames:
+  - spawnpoint-version-watcher
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
   resources:
   - services
   verbs:

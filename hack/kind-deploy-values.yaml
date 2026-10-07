@@ -13,6 +13,8 @@ controller:
   fleetMaxReplicas: 2
   # No Steam key in kind-deploy: servers start without GSLT (make kind-token-smoke covers tokens).
   steamToken: disabled
+  steamVersionCheck:
+    interval: 0s
   # kind's hostpath volumes only exist on the game server node, so the build Job must tolerate its
   # taint (production builds stay off that node).
   build:
@@ -34,6 +36,10 @@ controller:
       printf '"AppState"\n{\n\t"appid"\t\t"%s"\n\t"buildid"\t\t"%s"\n}\n' "$SPAWNPOINT_APP_ID" "$SPAWNPOINT_BUILD_ID" \
         > "$SPAWNPOINT_INSTALL_DIR/steamapps/appmanifest_${SPAWNPOINT_APP_ID}.acf"
       echo "fake download of buildid $SPAWNPOINT_BUILD_ID done"
+# kind has no steamcmd image (busybox stands in) and must not depend on the internet: no watcher
+# CronJob, no version check against Steam. The status page warns about the missing watcher.
+versionWatcher:
+  enabled: false
 api:
   # Two replicas: the PodDisruptionBudget is rendered and both must become ready.
   replicas: 2

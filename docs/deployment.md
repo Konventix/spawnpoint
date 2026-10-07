@@ -169,12 +169,13 @@ them).
 | `controller.webhook.{url,existingSecret,secretKey,giveUp}` | `""`, `spawnpoint-webhook`, `secret`, 1h | Secret in the release namespace. Empty url disables webhooks and the secret mount. |
 | `controller.steam.{existingSecret,secretKey,optional}` | `spawnpoint-steam`, `STEAM_API_KEY`, `true` | Secret in the release namespace; env `STEAM_API_KEY` in the controller only (spec §12). Without a key the token pool does not run. |
 | `controller.steamToken` | `required` | `--steam-token`: templates without `steamToken` claim a GSLT (`required`) or start without (`disabled`, LAN; kind). |
+| `controller.steamVersionCheck.interval` | `10m` | `--steam-version-check-interval`: the controller asks Steam (`ISteamApps/UpToDateCheck`, no key) whether every template's active build is still current (GameBuild condition `UpToDate`, metric `spawnpoint_template_build_up_to_date`, alert `SpawnpointTemplateBuildOutdated`, status page). `0s` turns it off (offline LAN; kind). Needs egress to `api.steampowered.com`; Steam unreachable only logs. |
 | `api.replicas`, `api.oidc.*`, `api.service.{name,port}` | 2, required, `spawnpoint-api`/80 | |
 | `api.internal.{enabled,port,gameServerServiceAccount}` | `true`, 8082, `agones-sdk` | Internal endpoints (token claim and RCON password, spec §7): `--internal-bind-address`, extra container/Service port reachable from the game namespace; the controller gets `--internal-api-url=http://<service>.<release namespace>.svc.cluster.local:<port>`. Required: every game server's sidecar stores its RCON password there before it becomes Ready, so `enabled: false` fails the rendering. The api also has ClusterRole `spawnpoint-api-<release namespace>` with `tokenreviews` create, its only cluster-wide right. |
 | `api.ingress.{enabled,className,host,tlsSecretName,annotations}` | `false`, `nginx`, `spawnpoint-api.cloud.sxcs.de`, `spawnpoint-api-tls`, cert-manager `letsencrypt-prod` + `whitelist-source-range: 10.0.0.0/8` | Only `/v1` is routed. `values-dev.yaml`: on, `spawnpoint-api-dev.cloud.sxcs.de`. DNS below. |
-| `ui.{enabled,addressPoolSize,timeZone,refresh}` | `false`, 41, `Europe/Berlin`, `10s` | Status page ([ui.md](ui.md)); `values-dev.yaml` turns it on. |
+| `ui.{enabled,addressPoolSize,timeZone,refresh,versionWatcherStaleAfter}` | `false`, 41, `Europe/Berlin`, `10s`, `30m` | Status page ([ui.md](ui.md)); `values-dev.yaml` turns it on. |
 | `ui.service.{name,port}`, `ui.ingress.*` | `spawnpoint-ui`/80; ingress on, `nginx`, `spawnpoint.cloud.sxcs.de`, `spawnpoint-ui-tls`, same annotations as the api | `values-dev.yaml`: host `spawnpoint-dev.cloud.sxcs.de`. |
-| `versionWatcher.*` | enabled, `*/5 * * * *`, 730, cs2, public | CronJob in the release namespace, GameBuilds in the game namespace. |
+| `versionWatcher.*` | enabled, `*/5 * * * *`, 730, cs2, public | CronJob in the release namespace, GameBuilds and the heartbeat ConfigMap `spawnpoint-version-watcher` in the game namespace. Keep it on in every release (dev too): without it new CS2 builds are never built (incident 2026-10-07); the alert `SpawnpointVersionWatcherStale` and the status page warn. |
 | `networkPolicy.*` | enabled, `[konventix]`, `[victoria-metrics]`, `internalIngressFrom` = pods `app.kubernetes.io/name=rke2-ingress-nginx,app.kubernetes.io/component=controller` in `kube-system` | `internalIngressFrom` is RKE2's internal ingress-nginx (pod network, hostPort off, LoadBalancer 10.97.142.200). The internal port's peer is always `gameNamespace`. |
 | `monitoring.*` | off | VMServiceScrapes, VMRule (`team: spawnpoint`) and GrafanaDashboards for the cluster's VictoriaMetrics stack and grafana-operator, all in the release namespace; keys, alerts and runbooks in `docs/operations.md`. |
 | `log.level`, `log.encoder` | `info`, `json` | |
@@ -333,7 +334,7 @@ spec:
       ui:
         enabled: true
         ingress: {host: spawnpoint-dev.cloud.sxcs.de, tlsSecretName: spawnpoint-dev-ui-tls}
-      versionWatcher: {enabled: false}
+      versionWatcher: {enabled: true} # incident 2026-10-07: with false cs2-dev missed 1.41.8.9
       # Scrapes and alerts; the dashboards only from one release per Grafana (docs/operations.md)
       monitoring: {enabled: true}
 ```

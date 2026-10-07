@@ -29,6 +29,9 @@
 {{- if .Err}}
 <p class="alert bad" role="alert">{{.Err}}</p>
 {{- else}}
+{{- range .S.Banners}}
+<p class="alert warn" role="alert" data-banner>{{.}}</p>
+{{- end}}
 {{template "content" .}}
 {{- end}}
 </main>

@@ -126,6 +126,13 @@ controller:
   # steamToken of templates without their own (--steam-token, spec §5.1): required (every server
   # claims a GSLT from the token pool via api.internal) or disabled (LAN operation without GSLT).
   steamToken: required
+  # Version check of the served builds (spec §6.4, --steam-version-check-interval): how often the
+  # controller asks Steam (ISteamApps/UpToDateCheck, no key) whether the reportedVersion of every
+  # template's active build is still current; the answer goes into the GameBuild condition UpToDate,
+  # spawnpoint_template_build_up_to_date and the status page. 0 turns it off (offline LAN). Steam
+  # unreachable only leaves the last answer in place.
+  steamVersionCheck:
+    interval: 10m
   # Further flags, e.g. --verify-cpu=4. kind uses this for the fake game server flags.
   extraArgs: []
   extraEnv: []
@@ -195,8 +202,9 @@ api:
 # servers, leases, builds, Steam pool. No login of its own: it is reachable only through the internal
 # ingress (class nginx, 10.0.0.0/8 whitelist) and its NetworkPolicy admits only that ingress
 # controller (networkPolicy.internalIngressFrom). It reads the CRs, GameServers, Fleets, the game
-# server Services and WebhookGaveUp events in the game namespace, the controller's Lease and the api
-# Deployment in the release namespace; its Roles have no Secrets.
+# server Services, WebhookGaveUp events and the version watcher heartbeat ConfigMap in the game
+# namespace, the controller's Lease and the api Deployment in the release namespace; its Roles have
+# no Secrets.
 ui:
   enabled: false
   # Size of the MetalLB pool of the game server Services (gameserver: 10.99.142.110-150), shown as
@@ -206,6 +214,9 @@ ui:
   timeZone: Europe/Berlin
   # Auto-refresh interval of the pages, at least 5s (--ui-refresh).
   refresh: 10s
+  # Warn (banner, check "Version watcher") when the version watcher's last successful run is older
+  # (--ui-version-watcher-stale-after); it runs every 5 minutes.
+  versionWatcherStaleAfter: 30m
   service:
     name: spawnpoint-ui
     port: 80
@@ -233,7 +244,9 @@ ui:
   podAnnotations: {}
 
 # Version watcher CronJob (spec §6.4) in the release namespace: creates GameBuild cs2-<buildid> in
-# the game namespace for a new Steam build (its Role is bound there).
+# the game namespace for a new Steam build (its Role is bound there) and records each successful run
+# in the ConfigMap spawnpoint-version-watcher there. Without it new CS2 builds are never picked up;
+# the controller metric, the alert SpawnpointVersionWatcherStale and the status page warn.
 versionWatcher:
   enabled: true
   schedule: "*/5 * * * *"
@@ -310,6 +323,13 @@ monitoring:
     # The kubelet reports volume stats only while a pod mounts the PVC (build Jobs); the rule uses
     # the last sample within this window, so it covers the time between builds.
     goldenPVCLookback: 168h
+    # SpawnpointVersionWatcherStale fires when the version watcher's last successful run is older
+    # than this (also when it never ran: versionWatcher.enabled false). It runs every 5 minutes.
+    versionWatcherStaleAfter: 30m
+    # How long Steam may reject the version of a template's active build before
+    # SpawnpointTemplateBuildOutdated fires: the version watcher, build and roll take about 10-15
+    # minutes after a CS2 update, the version check runs every controller.steamVersionCheck.interval.
+    buildOutdatedFor: 30m
   dashboards:
     enabled: true
     # Grafana folder by title (the operator finds or creates it).
