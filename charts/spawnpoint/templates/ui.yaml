@@ -119,6 +119,11 @@ spec:
 # client outside 10/8. The page has no login of its own (docs/ui.md).
 {{ include "spawnpoint.internalIngress" (dict "root" . "component" "ui" "name" "spawnpoint-ui" "ingress" $u.ingress "service" $u.service.name "paths" (list "/")) }}
 {{- end }}
+{{- if $u.gateway.enabled }}
+---
+# Gateway API successor of the Ingress above (platform ADR-0038).
+{{ include "spawnpoint.internalGateway" (dict "root" . "component" "ui" "name" "spawnpoint-ui" "gateway" $u.gateway "service" $u.service.name "port" $u.service.port "paths" (list "/")) }}
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 ---
 # Only the internal ingress controller reaches the page (networkPolicy.internalIngressFrom).

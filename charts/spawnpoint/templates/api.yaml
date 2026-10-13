@@ -138,6 +138,11 @@ spec:
 # is not in the Service port the Ingress points at.
 {{ include "spawnpoint.internalIngress" (dict "root" . "component" "api" "name" "spawnpoint-api" "ingress" $a.ingress "service" $a.service.name "paths" (list "/v1")) }}
 {{- end }}
+{{- if $a.gateway.enabled }}
+---
+# Gateway API successor of the Ingress above (platform ADR-0038): the same host, only /v1.
+{{ include "spawnpoint.internalGateway" (dict "root" . "component" "api" "name" "spawnpoint-api" "gateway" $a.gateway "service" $a.service.name "port" $a.service.port "paths" (list "/v1")) }}
+{{- end }}
 {{- if gt (int $a.replicas) 1 }}
 ---
 apiVersion: policy/v1

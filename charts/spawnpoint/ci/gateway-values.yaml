@@ -1,0 +1,38 @@
+# Render fixture for CI (make chart-test): prod-values.yaml with Gateway API instead of Ingress
+# (the SXCS platform's ADR-0038): api and ui each get a Gateway (class internal) and an HTTPRoute,
+# no Ingress. Not a deployment file.
+gameNamespace: cs2
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+imagePullSecrets:
+  - name: spawnpoint-registry-pull
+controller:
+  goldenPVC:
+    create: true
+  webhook:
+    url: http://konventix.konventix.svc.cluster.local/webhooks/spawnpoint
+api:
+  oidc:
+    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    audience: spawnpoint
+  internal:
+    enabled: true
+  ingress:
+    enabled: false
+  gateway:
+    enabled: true
+    host: spawnpoint-api.cloud.sxcs.de
+    tlsSecretName: spawnpoint-api-gw-tls
+    clusterIssuer: letsencrypt-prod
+ui:
+  enabled: true
+  addressPoolSize: 41
+  ingress:
+    enabled: false
+  gateway:
+    enabled: true
+    host: spawnpoint.cloud.sxcs.de
+    tlsSecretName: spawnpoint-ui-gw-tls
+    clusterIssuer: letsencrypt-prod
+monitoring:
+  enabled: true

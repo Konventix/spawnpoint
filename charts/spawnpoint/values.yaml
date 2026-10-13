@@ -171,6 +171,21 @@ api:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+  # Gateway API on the internal face (the SXCS platform's ADR-0038), the successor of ingress: a
+  # Gateway (HTTP + HTTPS listener for host) and an HTTPRoute for /v1 only, like the Ingress. The
+  # 10/8 rule is the platform's entrypoint rule; no per-route policy. clusterIssuer annotates the
+  # Gateway for cert-manager's gateway-shim, which issues tlsSecretName. Both may be on during the
+  # switch; the platform's IP move decides which one serves.
+  gateway:
+    enabled: false
+    className: internal
+    host: ""
+    tlsSecretName: ""
+    clusterIssuer: ""
+    # Traefik's entrypoint ports, not the Service's 80/443.
+    ports:
+      http: 8000
+      https: 8443
   # Minimum available api pods during voluntary disruptions (only rendered with replicas > 1).
   pdb:
     minAvailable: 1
@@ -230,6 +245,16 @@ ui:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+  # Gateway API successor of ingress (see api.gateway): every path to the ui Service.
+  gateway:
+    enabled: false
+    className: internal
+    host: ""
+    tlsSecretName: ""
+    clusterIssuer: ""
+    ports:
+      http: 8000
+      https: 8443
   extraArgs: []
   extraEnv: []
   resources:
