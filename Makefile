@@ -77,7 +77,7 @@ CHART_RENDER_DIR ?= $(LOCALBIN)/chart-render
 .PHONY: chart-test
 chart-test: chart-sync kubeconform ## Lint and render the Helm chart (CI fixture and dev values), validate with kubeconform, run test/chart.
 	@rm -rf "$(CHART_RENDER_DIR)" && mkdir -p "$(CHART_RENDER_DIR)"
-	@set -e; for f in $(CHART_DIR)/ci/prod-values.yaml $(CHART_DIR)/values-dev.yaml; do \
+	@set -e; for f in $(CHART_DIR)/ci/prod-values.yaml $(CHART_DIR)/ci/gateway-values.yaml $(CHART_DIR)/values-dev.yaml; do \
 		echo "--- $$f"; \
 		$(HELM) lint --strict $(CHART_DIR) -f "$$f"; \
 		$(HELM) template spawnpoint $(CHART_DIR) --namespace spawnpoint -f "$$f" > "$(CHART_RENDER_DIR)/$$(basename "$$f")"; \
@@ -85,9 +85,11 @@ chart-test: chart-sync kubeconform ## Lint and render the Helm chart (CI fixture
 	@# The upstream schemas have none for CustomResourceDefinition; the CRDs come from controller-gen
 	@# and envtest loads them in make test, test/chart compares them with config/crd/bases. The
 	@# monitoring objects (VictoriaMetrics operator, grafana-operator) have none either; test/chart
-	@# checks their selectors, rule expressions and dashboard JSON.
+	@# checks their selectors, rule expressions and dashboard JSON. Gateway and HTTPRoute (Gateway API,
+	@# ci/gateway-values.yaml) have no upstream schema either; helm lint --strict and the values schema
+	@# cover their inputs.
 	"$(KUBECONFORM)" -strict -summary -kubernetes-version $(CHART_KUBE_VERSION) \
-		-skip CustomResourceDefinition,VMServiceScrape,VMRule,GrafanaDashboard "$(CHART_RENDER_DIR)"
+		-skip CustomResourceDefinition,VMServiceScrape,VMRule,GrafanaDashboard,Gateway,HTTPRoute "$(CHART_RENDER_DIR)"
 	@# values.schema.json must reject unknown keys: a typo would otherwise render a default silently.
 	@if $(HELM) template spawnpoint $(CHART_DIR) -f $(CHART_DIR)/ci/prod-values.yaml --set api.replcias=3 >/dev/null 2>&1; then \
 		echo "values.schema.json accepted an unknown key" >&2; exit 1; fi

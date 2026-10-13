@@ -29,8 +29,8 @@ spec:
         - port: http
           protocol: TCP
     {{- end }}
-    {{- if and .Values.api.ingress.enabled $np.internalIngressFrom }}
-    # REST API through the internal Ingress (api.ingress, only /v1 is routed there).
+    {{- if and (or .Values.api.ingress.enabled .Values.api.gateway.enabled) $np.internalIngressFrom }}
+    # REST API through the internal Ingress or Gateway (api.ingress / api.gateway, only /v1 is routed).
     - from:
         {{- include "spawnpoint.internalIngressPeers" . | trim | nindent 8 }}
       ports:
