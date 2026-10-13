@@ -71,7 +71,8 @@ func TestInternalGateway(t *testing.T) {
 			}
 			var gw gwGateway
 			into(t, mustFind(t, objs, "Gateway", tc.name), &gw)
-			if gw.Spec.GatewayClassName != "internal" || gw.Metadata.Annotations["cert-manager.io/cluster-issuer"] != "letsencrypt-prod" {
+			issuer := gw.Metadata.Annotations["cert-manager.io/cluster-issuer"]
+			if gw.Spec.GatewayClassName != "internal" || issuer != "letsencrypt-prod" {
 				t.Errorf("Gateway %s class %q annotations %v", tc.name, gw.Spec.GatewayClassName, gw.Metadata.Annotations)
 			}
 			if len(gw.Spec.Listeners) != 2 {
@@ -87,7 +88,8 @@ func TestInternalGateway(t *testing.T) {
 						t.Errorf("HTTP listener %+v, want port 8000 without TLS", l)
 					}
 				case "HTTPS":
-					if l.Port != 8443 || l.TLS == nil || len(l.TLS.CertificateRefs) != 1 || l.TLS.CertificateRefs[0].Name != tc.secret {
+					if l.Port != 8443 || l.TLS == nil || len(l.TLS.CertificateRefs) != 1 ||
+						l.TLS.CertificateRefs[0].Name != tc.secret {
 						t.Errorf("HTTPS listener %+v, want port 8443 with secret %s", l, tc.secret)
 					}
 				default:
