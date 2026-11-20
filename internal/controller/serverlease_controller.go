@@ -253,8 +253,13 @@ func (r *ServerLeaseReconciler) reconcile(ctx context.Context, lease *spawnpoint
 		if err := r.Delete(ctx, lease, client.Preconditions{UID: &lease.UID}); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
+		// A formatted string, not the *metav1.Time: its String() dereferences the pointer (logcheck).
+		finishedAt := ""
+		if lease.Status.FinishedAt != nil {
+			finishedAt = lease.Status.FinishedAt.UTC().Format(time.RFC3339)
+		}
 		logf.FromContext(ctx).Info("Deleted finished lease after its retention", "phase", lease.Status.Phase,
-			"finishedAt", lease.Status.FinishedAt, "retention", r.Retention)
+			"finishedAt", finishedAt, "retention", r.Retention)
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: run.requeue}, nil
