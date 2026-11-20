@@ -381,6 +381,41 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(cloneOf(getFleet(ns, tpl.Name)).Spec.DataSource.Name).To(Equal(newer.Name))
 	})
 
+	It("holds a floor of servers with minReplicas and only bufferSize above it", func() {
+		createVerifiedBuild(ns, "650", nil)
+		tpl := createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
+			t.Spec.BufferSize = new(int32(1))
+			t.Spec.MinReplicas = new(int32(6))
+		})
+		reconcileTemplate(r, tpl)
+		Expect(getFleet(ns, tpl.Name).Spec.Replicas).To(Equal(int32(6)), "a new Fleet starts at the floor")
+		buf := getAutoscaler(ns, tpl.Name).Spec.Policy.Buffer
+		Expect(buf.BufferSize).To(Equal(intstr.FromInt32(1)))
+		Expect(buf.MinReplicas).To(Equal(int32(6)))
+		Expect(buf.MaxReplicas).To(Equal(int32(40)))
+		expectTemplateNoChange(r, tpl)
+
+		By("raising the floor above --fleet-max-replicas")
+		tpl = getTemplate(tpl)
+		tpl.Spec.MinReplicas = new(int32(50))
+		Expect(k8sClient.Update(ctx, tpl)).To(Succeed())
+		reconcileTemplate(r, tpl)
+		buf = getAutoscaler(ns, tpl.Name).Spec.Policy.Buffer
+		Expect(buf.MinReplicas).To(Equal(int32(50)))
+		Expect(buf.MaxReplicas).To(Equal(int32(50)), "maxReplicas grows to the floor")
+		Expect(getFleet(ns, tpl.Name).Spec.Replicas).To(Equal(int32(6)), "the autoscaler, not the template controller, scales an existing Fleet")
+
+		By("dropping the floor")
+		tpl = getTemplate(tpl)
+		tpl.Spec.MinReplicas = nil
+		Expect(k8sClient.Update(ctx, tpl)).To(Succeed())
+		reconcileTemplate(r, tpl)
+		buf = getAutoscaler(ns, tpl.Name).Spec.Policy.Buffer
+		Expect(buf.MinReplicas).To(BeZero())
+		Expect(buf.MaxReplicas).To(Equal(int32(40)))
+		expectTemplateNoChange(r, tpl)
+	})
+
 	It("keeps no warm servers with bufferSize 0", func() {
 		createVerifiedBuild(ns, "700", nil)
 		tpl := createTemplate(ns, nil)

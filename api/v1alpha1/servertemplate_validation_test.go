@@ -33,7 +33,9 @@ import (
 const (
 	errCPU       = "cpu must be a positive whole number of CPUs"
 	errConfigURL = "configBundleURL must be an absolute http or https URL"
-	exampleBuild = "cs2-12345678"
+	// errMinReplicas is the CEL message for a floor Agones would refuse (spec §5.2, §6.2).
+	errMinReplicas = "minReplicas above 0 needs bufferSize above 0 and must be at least bufferSize"
+	exampleBuild   = "cs2-12345678"
 )
 
 // minimalTemplate returns the smallest ServerTemplate the schema accepts.
@@ -134,6 +136,31 @@ func TestServerTemplateCreateValidation(t *testing.T) {
 			}
 		}, "spec.env"},
 		{"name too long", func(s *spawnpointv1alpha1.ServerTemplate) { s.Name = strings.Repeat("t", 64) }, "at most 63 characters"},
+		{"minReplicas above bufferSize", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(1))
+			s.Spec.MinReplicas = new(int32(6))
+		}, ""},
+		{"minReplicas equal to bufferSize", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(3))
+			s.Spec.MinReplicas = new(int32(3))
+		}, ""},
+		{"minReplicas zero with bufferSize zero", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(0))
+			s.Spec.MinReplicas = new(int32(0))
+		}, ""},
+		{"minReplicas below bufferSize", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(3))
+			s.Spec.MinReplicas = new(int32(2))
+		}, errMinReplicas},
+		{"minReplicas below defaulted bufferSize", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.MinReplicas = new(int32(1)) }, errMinReplicas},
+		{"minReplicas without a buffer", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(0))
+			s.Spec.MinReplicas = new(int32(4))
+		}, errMinReplicas},
+		{"minReplicas above 100", func(s *spawnpointv1alpha1.ServerTemplate) {
+			s.Spec.BufferSize = new(int32(1))
+			s.Spec.MinReplicas = new(int32(101))
+		}, "spec.minReplicas"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

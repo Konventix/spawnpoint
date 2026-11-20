@@ -30,6 +30,10 @@ spec:
     - jsonPath: .spec.bufferSize
       name: Buffer
       type: integer
+    - jsonPath: .spec.minReplicas
+      name: Min
+      priority: 1
+      type: integer
     - jsonPath: .status.readyReplicas
       name: Ready
       type: integer
@@ -67,8 +71,9 @@ spec:
             properties:
               bufferSize:
                 default: 2
-                description: bufferSize is the number of Ready (unallocated) servers
-                  kept in the Fleet.
+                description: |-
+                  bufferSize is the number of Ready (unallocated) servers kept in the Fleet on top of the
+                  allocated ones.
                 format: int32
                 maximum: 100
                 minimum: 0
@@ -140,6 +145,17 @@ spec:
                 maximum: 604800
                 minimum: 60
                 type: integer
+              minReplicas:
+                description: |-
+                  minReplicas is the fewest servers the Fleet holds, Ready and allocated together (the
+                  FleetAutoscaler's minReplicas): that many are started ahead, and bufferSize only adds
+                  servers once allocated + bufferSize exceeds it. With minReplicas N and bufferSize 1, N servers
+                  wait for a round of matches and one more starts per lease beyond them. 0 (default): bufferSize
+                  alone. Above 0 it needs bufferSize above 0 and at least bufferSize (Agones).
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
               promotedBuild:
                 description: |-
                   promotedBuild is the GameBuild to run when buildPolicy is "manual" (set by
@@ -196,6 +212,11 @@ spec:
             - message: defaultTTLSeconds must not exceed maxTTLSeconds
               rule: '!has(self.defaultTTLSeconds) || !has(self.maxTTLSeconds) || self.defaultTTLSeconds
                 <= self.maxTTLSeconds'
+            - message: minReplicas above 0 needs bufferSize above 0 and must be at
+                least bufferSize
+              rule: '!has(self.minReplicas) || self.minReplicas == 0 || ((has(self.bufferSize)
+                ? self.bufferSize : 2) > 0 && self.minReplicas >= (has(self.bufferSize)
+                ? self.bufferSize : 2))'
           status:
             description: status defines the observed state of ServerTemplate
             properties:

@@ -47,8 +47,11 @@ var (
 		"Allocated game servers of a template (status.allocatedReplicas of its Fleet).", []string{metricLabelTemplate}, nil)
 	bufferSizeDesc = prometheus.NewDesc("spawnpoint_template_buffer_size",
 		"Ready servers a template asks for (spec.bufferSize); 0 means no idle servers by design.", []string{metricLabelTemplate}, nil)
+	minReplicasDesc = prometheus.NewDesc("spawnpoint_template_min_replicas",
+		"Fewest game servers a template's Fleet holds, Ready and allocated together (spec.minReplicas; 0 without one or with bufferSize 0).",
+		[]string{metricLabelTemplate}, nil)
 	maxServersDesc = prometheus.NewDesc("spawnpoint_template_max_servers",
-		"Most game servers a template's Fleet may grow to (maxReplicas of its FleetAutoscaler: --fleet-max-replicas, at least spec.bufferSize).",
+		"Most game servers a template's Fleet may grow to (maxReplicas of its FleetAutoscaler: --fleet-max-replicas, at least spec.bufferSize and spec.minReplicas).",
 		[]string{metricLabelTemplate}, nil)
 	buildInstalledDesc = prometheus.NewDesc("spawnpoint_build_installed",
 		"Steam build ID of the template's active build (status.activeBuild); 0 without an active build.",
@@ -147,7 +150,7 @@ func RegisterTemplateMetrics(reader client.Reader, namespace string, maxReplicas
 }
 
 func (c *templateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, maxServersDesc,
+	for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, minReplicasDesc, maxServersDesc,
 		buildInstalledDesc, buildLatestDesc, buildsDesc, buildUpToDateDesc} {
 		ch <- d
 	}
@@ -190,7 +193,7 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 
 	templates := &spawnpointv1alpha1.ServerTemplateList{}
 	if err := c.reader.List(ctx, templates, client.InNamespace(c.namespace)); err != nil {
-		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, maxServersDesc,
+		for _, d := range []*prometheus.Desc{readyServersDesc, allocatedServersDesc, bufferSizeDesc, minReplicasDesc, maxServersDesc,
 			buildInstalledDesc, buildUpToDateDesc} {
 			ch <- prometheus.NewInvalidMetric(d, err)
 		}
@@ -208,9 +211,10 @@ func (c *templateCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(readyServersDesc, prometheus.GaugeValue, float64(t.Status.ReadyReplicas), t.Name)
 		ch <- prometheus.MustNewConstMetric(allocatedServersDesc, prometheus.GaugeValue, float64(t.Status.AllocatedReplicas), t.Name)
 		ch <- prometheus.MustNewConstMetric(bufferSizeDesc, prometheus.GaugeValue, float64(bufferSize(&t)), t.Name)
+		ch <- prometheus.MustNewConstMetric(minReplicasDesc, prometheus.GaugeValue, float64(minReplicas(&t)), t.Name)
 		// Same bound as the FleetAutoscaler the template controller writes (newFleetAutoscaler).
 		ch <- prometheus.MustNewConstMetric(maxServersDesc, prometheus.GaugeValue,
-			float64(max(c.maxReplicas, bufferSize(&t))), t.Name)
+			float64(maxServers(&t, c.maxReplicas)), t.Name)
 		ch <- prometheus.MustNewConstMetric(buildInstalledDesc, prometheus.GaugeValue,
 			installedBuildID(t, buildIDs), t.Name, string(t.Spec.Game), string(t.Spec.BuildPolicy))
 		switch upToDate[t.Status.ActiveBuild] {

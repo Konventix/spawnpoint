@@ -74,6 +74,7 @@ type ServerResources struct {
 
 // ServerTemplateSpec defines the desired state of ServerTemplate.
 // +kubebuilder:validation:XValidation:rule="!has(self.defaultTTLSeconds) || !has(self.maxTTLSeconds) || self.defaultTTLSeconds <= self.maxTTLSeconds",message="defaultTTLSeconds must not exceed maxTTLSeconds"
+// +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || self.minReplicas == 0 || ((has(self.bufferSize) ? self.bufferSize : 2) > 0 && self.minReplicas >= (has(self.bufferSize) ? self.bufferSize : 2))",message="minReplicas above 0 needs bufferSize above 0 and must be at least bufferSize"
 type ServerTemplateSpec struct {
 	// game is the game the servers run.
 	// +required
@@ -93,12 +94,23 @@ type ServerTemplateSpec struct {
 	// +optional
 	PromotedBuild string `json:"promotedBuild,omitempty"`
 
-	// bufferSize is the number of Ready (unallocated) servers kept in the Fleet.
+	// bufferSize is the number of Ready (unallocated) servers kept in the Fleet on top of the
+	// allocated ones.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	// +kubebuilder:default=2
 	// +optional
 	BufferSize *int32 `json:"bufferSize,omitempty"`
+
+	// minReplicas is the fewest servers the Fleet holds, Ready and allocated together (the
+	// FleetAutoscaler's minReplicas): that many are started ahead, and bufferSize only adds
+	// servers once allocated + bufferSize exceeds it. With minReplicas N and bufferSize 1, N servers
+	// wait for a round of matches and one more starts per lease beyond them. 0 (default): bufferSize
+	// alone. Above 0 it needs bufferSize above 0 and at least bufferSize (Agones).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	MinReplicas *int32 `json:"minReplicas,omitempty"`
 
 	// defaultTTLSeconds is the lease TTL used when a lease request does not name one.
 	// +kubebuilder:validation:Minimum=60
@@ -187,6 +199,7 @@ type ServerTemplateStatus struct {
 // +kubebuilder:printcolumn:name="Build",type=string,JSONPath=`.status.activeBuild`
 // +kubebuilder:printcolumn:name="Policy",type=string,JSONPath=`.spec.buildPolicy`,priority=1
 // +kubebuilder:printcolumn:name="Buffer",type=integer,JSONPath=`.spec.bufferSize`
+// +kubebuilder:printcolumn:name="Min",type=integer,JSONPath=`.spec.minReplicas`,priority=1
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyReplicas`
 // +kubebuilder:printcolumn:name="Allocated",type=integer,JSONPath=`.status.allocatedReplicas`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

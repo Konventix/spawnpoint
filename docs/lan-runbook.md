@@ -126,7 +126,7 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
   to `fleetMaxReplicas`. On one node that is far more than fits: surplus GameServers stay `Pending`,
   each already holding a MetalLB IP and a GSLT. Set `controller.fleetMaxReplicas` to the node capacity
   (5 for one node; `5 x nodes` in general, at most 40) for the event.
-- **GSLT pool:** target = `clamp(max(fleetMaxReplicas, bufferSize) + reserve, min, max)`; defaults
+- **GSLT pool:** target = `clamp(max(fleetMaxReplicas, bufferSize, minReplicas) + reserve, min, max)`; defaults
   reserve 2, min 0, max 100, so 42 accounts with `fleetMaxReplicas: 40`. A token stays assigned until
   its GameServer object is gone (also during shutdown), and every running server needs its own. Size
   the pool for the peak number of servers **plus a reserve of about 10** (replacement servers while
@@ -286,6 +286,19 @@ kubectl -n cs2 patch stpl cs2-competitive --type merge -p '{"spec":{"bufferSize"
 
 `bufferSize` is capped by `fleetMaxReplicas`; the nodes cap the real number (1.1). Alert
 SpawnpointAllocationSlow and SpawnpointNoReadyServers mean the buffer was too small or the node full.
+
+**A floor instead of a buffer** (`minReplicas`, spec §6.2): `bufferSize` keeps that many idle servers
+*on top of* the allocated ones, so once a round has taken them all, the autoscaler starts the same
+number again. For a round of N matches, start N servers ahead and add only one per lease beyond them:
+
+```sh
+kubectl -n cs2 patch stpl cs2-wingman --type merge -p '{"spec":{"minReplicas":6,"bufferSize":1}}'   # round start
+kubectl -n cs2 patch stpl cs2-wingman --type merge -p '{"spec":{"minReplicas":0}}'                  # afterwards
+```
+
+Agones then holds `max(minReplicas, allocated + bufferSize)` servers, at most `maxReplicas`.
+`minReplicas` must be at least `bufferSize` (the CRD refuses it otherwise); `maxReplicas` and the GSLT
+pool grow to it if `fleetMaxReplicas` is smaller.
 
 ### 3.3 A Valve update arrives
 

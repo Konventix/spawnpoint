@@ -187,7 +187,7 @@ func main() {
 	flag.StringVar(&fleetCfg.StorageClass, "fleet-storage-class", controller.DefaultFleetStorageClass,
 		"StorageClass of the game server clones of the active build's snapshot.")
 	flag.IntVar(&fleetMaxReplicas, "fleet-max-replicas", controller.DefaultFleetMaxReplicas,
-		"maxReplicas of a template's FleetAutoscaler (raised to bufferSize if smaller).")
+		"maxReplicas of a template's FleetAutoscaler (raised to bufferSize and minReplicas if smaller).")
 	flag.StringVar(&fleetCfg.AddressPool, "metallb-address-pool", controller.DefaultMetalLBAddressPool,
 		"MetalLB address pool of the per-GameServer LoadBalancer Services.")
 	flag.DurationVar(&fleetCfg.ServiceIPTimeout, "service-ip-timeout", controller.DefaultServiceIPTimeout,
