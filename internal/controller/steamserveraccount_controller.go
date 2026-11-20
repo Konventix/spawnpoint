@@ -609,8 +609,8 @@ func (p *poolPass) target(ctx context.Context, live []*spawnpointv1alpha1.SteamS
 		if !t.DeletionTimestamp.IsZero() || EffectiveSteamToken(t, p.r.Config.SteamToken) != spawnpointv1alpha1.SteamTokenRequired {
 			continue
 		}
-		if b := bufferSize(t); b > 0 {
-			demand = max(demand, p.r.Config.FleetMaxReplicas, b)
+		if bufferSize(t) > 0 {
+			demand = max(demand, maxServers(t, p.r.Config.FleetMaxReplicas))
 		}
 	}
 	assigned := 0

@@ -353,6 +353,11 @@ func (in *ServerTemplateSpec) DeepCopyInto(out *ServerTemplateSpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MinReplicas != nil {
+		in, out := &in.MinReplicas, &out.MinReplicas
+		*out = new(int32)
+		**out = **in
+	}
 	if in.DefaultTTLSeconds != nil {
 		in, out := &in.DefaultTTLSeconds, &out.DefaultTTLSeconds
 		*out = new(int32)

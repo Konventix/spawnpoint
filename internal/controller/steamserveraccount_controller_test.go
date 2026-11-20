@@ -183,6 +183,15 @@ var _ = Describe("SteamServerAccount Controller (token pool)", func() {
 		Expect(drainEvents(recorder)).To(BeEmpty())
 	})
 
+	It("sizes the pool for a template's floor above --fleet-max-replicas", func() {
+		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
+			t.Spec.BufferSize = new(int32(1))
+			t.Spec.MinReplicas = new(int32(5))
+		})
+		reconcile()
+		Expect(accounts()).To(HaveLen(6), "max(fleet max 3, bufferSize 1, minReplicas 5) + reserve 1")
+	})
+
 	It("does not count templates with steamToken disabled and honours min and max", func() {
 		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) { t.Spec.SteamToken = spawnpointv1alpha1.SteamTokenDisabled })
 		reconcile()

@@ -55,7 +55,7 @@ type FleetConfig struct {
 	SpawnpointImage string
 	// StorageClass is the StorageClass of the clone of the active build's snapshot.
 	StorageClass string
-	// MaxReplicas is maxReplicas of the FleetAutoscaler (raised to bufferSize if smaller).
+	// MaxReplicas is maxReplicas of the FleetAutoscaler (raised to bufferSize and minReplicas if smaller).
 	MaxReplicas int32
 	// AddressPool is the MetalLB address pool of the per-GameServer Services.
 	AddressPool string

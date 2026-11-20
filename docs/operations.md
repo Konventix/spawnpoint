@@ -141,7 +141,8 @@ Controller (`job="spawnpoint-controller"`), in addition to controller-runtime's
 | `spawnpoint_ready_servers` | gauge | `template` | `status.readyReplicas` of the template (its Fleet). |
 | `spawnpoint_allocated_servers` | gauge | `template` | `status.allocatedReplicas`. |
 | `spawnpoint_template_buffer_size` | gauge | `template` | `spec.bufferSize`; 0 means no idle servers by design. |
-| `spawnpoint_template_max_servers` | gauge | `template` | Most servers the template's Fleet may grow to: `maxReplicas` of its FleetAutoscaler (`--fleet-max-replicas`, at least `bufferSize`). |
+| `spawnpoint_template_min_replicas` | gauge | `template` | `spec.minReplicas`: the fewest servers the Fleet holds, Ready and allocated together (0 without one, or with `bufferSize: 0`). |
+| `spawnpoint_template_max_servers` | gauge | `template` | Most servers the template's Fleet may grow to: `maxReplicas` of its FleetAutoscaler (`--fleet-max-replicas`, at least `bufferSize` and `minReplicas`). |
 | `spawnpoint_build_installed` | gauge | `template`, `game`, `policy` | Steam build ID of `status.activeBuild` (0: none). The ID is the value, so a new build adds no series. |
 | `spawnpoint_build_latest` | gauge | `game` | Highest Steam build ID of all GameBuilds of the game, any phase. |
 | `spawnpoint_builds` | gauge | `game`, `phase` | GameBuilds by phase. |

@@ -67,18 +67,26 @@ var _ = Describe("Template and build metrics", func() {
 			t.Name = "cs2-big"
 			t.Spec.BufferSize = new(int32(5))
 		})
+		// A floor above --fleet-max-replicas raises the template's maximum to it.
+		createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
+			t.Name = "cs2-floor"
+			t.Spec.BufferSize = new(int32(1))
+			t.Spec.MinReplicas = new(int32(4))
+		})
 
 		Expect(testutil.CollectAndCompare(NewTemplateCollector(k8sClient, ns, 3), strings.NewReader(`
 # HELP spawnpoint_allocated_servers Allocated game servers of a template (status.allocatedReplicas of its Fleet).
 # TYPE spawnpoint_allocated_servers gauge
 spawnpoint_allocated_servers{template="cs2-big"} 0
 spawnpoint_allocated_servers{template="cs2-competitive"} 1
+spawnpoint_allocated_servers{template="cs2-floor"} 0
 spawnpoint_allocated_servers{template="cs2-new"} 0
 spawnpoint_allocated_servers{template="cs2-old"} 0
 # HELP spawnpoint_build_installed Steam build ID of the template's active build (status.activeBuild); 0 without an active build.
 # TYPE spawnpoint_build_installed gauge
 spawnpoint_build_installed{game="cs2",policy="auto",template="cs2-big"} 0
 spawnpoint_build_installed{game="cs2",policy="auto",template="cs2-competitive"} 1000
+spawnpoint_build_installed{game="cs2",policy="auto",template="cs2-floor"} 0
 spawnpoint_build_installed{game="cs2",policy="auto",template="cs2-new"} 0
 spawnpoint_build_installed{game="cs2",policy="manual",template="cs2-old"} 800
 # HELP spawnpoint_build_latest Highest Steam build ID of all GameBuilds of a game, whatever their phase (the newest the version watcher saw).
@@ -96,18 +104,28 @@ spawnpoint_builds{game="cs2",phase="Verifying"} 0
 # TYPE spawnpoint_template_buffer_size gauge
 spawnpoint_template_buffer_size{template="cs2-big"} 5
 spawnpoint_template_buffer_size{template="cs2-competitive"} 2
+spawnpoint_template_buffer_size{template="cs2-floor"} 1
 spawnpoint_template_buffer_size{template="cs2-new"} 0
 spawnpoint_template_buffer_size{template="cs2-old"} 2
-# HELP spawnpoint_template_max_servers Most game servers a template's Fleet may grow to (maxReplicas of its FleetAutoscaler: --fleet-max-replicas, at least spec.bufferSize).
+# HELP spawnpoint_template_min_replicas Fewest game servers a template's Fleet holds, Ready and allocated together (spec.minReplicas; 0 without one or with bufferSize 0).
+# TYPE spawnpoint_template_min_replicas gauge
+spawnpoint_template_min_replicas{template="cs2-big"} 0
+spawnpoint_template_min_replicas{template="cs2-competitive"} 0
+spawnpoint_template_min_replicas{template="cs2-floor"} 4
+spawnpoint_template_min_replicas{template="cs2-new"} 0
+spawnpoint_template_min_replicas{template="cs2-old"} 0
+# HELP spawnpoint_template_max_servers Most game servers a template's Fleet may grow to (maxReplicas of its FleetAutoscaler: --fleet-max-replicas, at least spec.bufferSize and spec.minReplicas).
 # TYPE spawnpoint_template_max_servers gauge
 spawnpoint_template_max_servers{template="cs2-big"} 5
 spawnpoint_template_max_servers{template="cs2-competitive"} 3
+spawnpoint_template_max_servers{template="cs2-floor"} 4
 spawnpoint_template_max_servers{template="cs2-new"} 3
 spawnpoint_template_max_servers{template="cs2-old"} 3
 # HELP spawnpoint_ready_servers Ready game servers of a template (status.readyReplicas of its Fleet).
 # TYPE spawnpoint_ready_servers gauge
 spawnpoint_ready_servers{template="cs2-big"} 0
 spawnpoint_ready_servers{template="cs2-competitive"} 2
+spawnpoint_ready_servers{template="cs2-floor"} 0
 spawnpoint_ready_servers{template="cs2-new"} 0
 spawnpoint_ready_servers{template="cs2-old"} 0
 `))).To(Succeed())

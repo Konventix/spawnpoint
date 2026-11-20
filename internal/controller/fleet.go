@@ -148,8 +148,8 @@ func fleetSpecHash(spec agonesv1.FleetSpec) string {
 }
 
 // newFleet returns the desired Fleet of a template running build b (spec §6.2, §9). Replicas is
-// bufferSize; the caller keeps the replicas of an existing Fleet. The caller sets the controller
-// reference.
+// the larger of bufferSize and minReplicas; the caller keeps the replicas of an existing Fleet. The
+// caller sets the controller reference.
 func newFleet(tpl *spawnpointv1alpha1.ServerTemplate, b activeBuildInfo, cfg FleetConfig) *agonesv1.Fleet {
 	podLabels := map[string]string{
 		spawnpointv1alpha1.LabelTemplate:  tpl.Name,
@@ -167,7 +167,7 @@ func newFleet(tpl *spawnpointv1alpha1.ServerTemplate, b activeBuildInfo, cfg Fle
 			Labels:    templateLabels(tpl, ComponentFleet),
 		},
 		Spec: agonesv1.FleetSpec{
-			Replicas: bufferSize(tpl),
+			Replicas: max(bufferSize(tpl), minReplicas(tpl)),
 			Strategy: appsv1.DeploymentStrategy{
 				Type: appsv1.RollingUpdateDeploymentStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDeployment{
@@ -197,6 +197,22 @@ func bufferSize(tpl *spawnpointv1alpha1.ServerTemplate) int32 {
 		return 2
 	}
 	return *tpl.Spec.BufferSize
+}
+
+// minReplicas is the template's floor of servers (spec §6.2). It only counts while bufferSize is
+// above 0: without an autoscaler the Fleet keeps no idle servers, and the CRD refuses the
+// combination anyway.
+func minReplicas(tpl *spawnpointv1alpha1.ServerTemplate) int32 {
+	if tpl.Spec.MinReplicas == nil || bufferSize(tpl) == 0 {
+		return 0
+	}
+	return *tpl.Spec.MinReplicas
+}
+
+// maxServers is maxReplicas of a template's FleetAutoscaler: --fleet-max-replicas, raised to
+// bufferSize and minReplicas if those are larger (spec §6.2).
+func maxServers(tpl *spawnpointv1alpha1.ServerTemplate, fleetMaxReplicas int32) int32 {
+	return max(fleetMaxReplicas, bufferSize(tpl), minReplicas(tpl))
 }
 
 // EffectiveSteamToken is the steamToken policy of a template: its own value, else the default
@@ -431,8 +447,9 @@ func cs2Env(tpl *spawnpointv1alpha1.ServerTemplate, tokenRequired bool) []corev1
 	return append(env, managed...)
 }
 
-// newFleetAutoscaler returns the Buffer autoscaler of a template with bufferSize > 0 (spec §6.2).
-// The caller sets the controller reference.
+// newFleetAutoscaler returns the Buffer autoscaler of a template with bufferSize > 0 (spec §6.2):
+// Agones keeps max(minReplicas, allocated + bufferSize) servers, at most maxReplicas. The caller sets
+// the controller reference.
 func newFleetAutoscaler(tpl *spawnpointv1alpha1.ServerTemplate, cfg FleetConfig) *autoscalingv1.FleetAutoscaler {
 	buffer := bufferSize(tpl)
 	fas := &autoscalingv1.FleetAutoscaler{
@@ -447,8 +464,8 @@ func newFleetAutoscaler(tpl *spawnpointv1alpha1.ServerTemplate, cfg FleetConfig)
 				Type: autoscalingv1.BufferPolicyType,
 				Buffer: &autoscalingv1.BufferPolicy{
 					BufferSize:  intstr.FromInt32(buffer),
-					MinReplicas: 0,
-					MaxReplicas: max(cfg.MaxReplicas, buffer),
+					MinReplicas: minReplicas(tpl),
+					MaxReplicas: maxServers(tpl, cfg.MaxReplicas),
 				},
 			},
 		},
