@@ -6,6 +6,17 @@ type: application
 # chart, and the image tag defaults to appVersion. 0.0.0-dev only ever appears in local renders.
 version: 0.0.0-dev
 appVersion: 0.0.0-dev
-home: https://gitlab.sxcs.de/Spawnpoint/Spawnpoint
+home: https://github.com/Konventix/spawnpoint
 sources:
-  - https://gitlab.sxcs.de/Spawnpoint/Spawnpoint
+  - https://github.com/Konventix/spawnpoint
+keywords:
+  - agones
+  - cs2
+  - counter-strike
+  - game-server
+  - operator
+maintainers:
+  - name: Markus Kohn
+    url: https://github.com/Mawiguk0
+annotations:
+  artifacthub.io/license: AGPL-3.0-or-later

@@ -10,6 +10,10 @@ before changing anything. Kubebuilder conventions (layout, generated files, scaf
 - Pinned: Go toolchain in `go.mod`, tool versions in `Makefile`, Agones 1.61.0, Kubernetes 1.35
   (envtest and kind node image). Use `bin/kubebuilder` (`make kubebuilder`), not a global install.
 - Prototype manifests the design is based on: `../prototype/` (outside this repo).
+- Public docs (English, for people running Spawnpoint elsewhere): `README.md`, `docs/architecture.md`,
+  `docs/requirements.md`, `docs/installation.md`, `docs/examples/`. Update them in the same change when
+  behaviour, requirements or chart values change. License AGPL-3.0-or-later; every Go file starts with
+  the header in `hack/boilerplate.go.txt`.
 - One binary, roles via `--role` (spec §3): `controller` (default), `api` (REST facade, spec §7), `ui`
   (read-only status page, spec §13.1, `docs/ui.md`), plus pod helpers (`rcon-init`, `sidecar`,
   `token-claim`, ...). Also generated, never hand-edited: `internal/api/gen` and

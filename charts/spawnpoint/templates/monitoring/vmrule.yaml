@@ -9,7 +9,7 @@ with sum (only the leader counts). */ -}}
 {{- $ctl := printf "job=\"spawnpoint-controller\", %s" $ns }}
 {{- $api := printf "job=\"spawnpoint-api\", %s" $ns }}
 {{- $golden := printf "namespace=%q, persistentvolumeclaim=%q" (include "spawnpoint.gameNamespace" .) .Values.controller.goldenPVC.name }}
-{{- $runbook := "https://gitlab.sxcs.de/Spawnpoint/Spawnpoint/-/blob/main/docs/operations.md" }}
+{{- $runbook := "https://github.com/Konventix/spawnpoint/blob/main/docs/operations.md" }}
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:

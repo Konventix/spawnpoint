@@ -1,0 +1,79 @@
+# Lint, unit/envtest tests and chart tests on every push and pull request.
+# Mirrors the lint, lint:chart and test jobs of .gitlab-ci.yml (the canonical pipeline, which also
+# builds and publishes images). This workflow publishes nothing.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: bin-lint-${{ runner.os }}-${{ hashFiles('Makefile', '.custom-gcl.yml') }}
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: bin-test-${{ runner.os }}-${{ hashFiles('Makefile') }}
+      - run: make test
+      - name: Generated files are committed
+        run: |
+          git diff --exit-code -- config/ api/ charts/ internal/api/gen internal/api/internalgen \
+            || { echo "::error::run 'make manifests generate' and commit the result"; exit 1; }
+      - name: Coverage
+        run: go tool cover -func=cover.out | tail -1
+
+  chart:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.19.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: bin-chart-${{ runner.os }}-${{ hashFiles('Makefile') }}
+      - run: make chart-test
+      - name: Chart files are in sync
+        run: |
+          git diff --exit-code -- charts/ \
+            || { echo "::error::run 'make manifests' and commit the chart files"; exit 1; }
