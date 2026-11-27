@@ -24,11 +24,11 @@ with GitOps.
 
 ## 1. Build and push the image
 
-There is no public image yet. Build from a release tag:
+There is no public image yet. Build from a release tag (`git tag -l 'v*'`) or from `main`:
 
 ```sh
-git checkout v0.1.0-rc.12
-make docker-build docker-push IMG=registry.example.org/spawnpoint:0.1.0-rc.12
+git checkout <tag>                      # e.g. v0.1.0
+make docker-build docker-push IMG=registry.example.org/spawnpoint:0.1.0
 ```
 
 The same image runs every role (controller, api, ui, version watcher) and the containers the

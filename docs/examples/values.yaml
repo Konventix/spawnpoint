@@ -6,7 +6,7 @@ gameNamespace: cs2
 
 image:
   repository: registry.example.org/spawnpoint
-  tag: "0.1.0-rc.12"
+  tag: "0.1.0"
 imagePullSecrets:
   - name: spawnpoint-pull        # must exist in BOTH namespaces
 
