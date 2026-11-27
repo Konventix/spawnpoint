@@ -35,7 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 func TestEventIDMatchesContractExample(t *testing.T) {

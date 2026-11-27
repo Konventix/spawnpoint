@@ -28,8 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api/gen"
 )
 
 // kubeError turns an unexpected Kubernetes API error into a 503 and logs it.

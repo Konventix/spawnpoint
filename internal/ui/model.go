@@ -35,9 +35,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/controller"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 )
 
 // snapshot is everything the pages show, read once per request from the cache. Only fields that

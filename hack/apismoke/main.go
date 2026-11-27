@@ -38,8 +38,8 @@ import (
 	"sync"
 	"time"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/oidctest"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
+	"github.com/konventix/spawnpoint/internal/api/oidctest"
+	"github.com/konventix/spawnpoint/internal/notify"
 )
 
 func main() {

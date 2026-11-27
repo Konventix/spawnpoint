@@ -32,7 +32,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/oidctest"
+	"github.com/konventix/spawnpoint/internal/api/oidctest"
 )
 
 // clock is a settable time source.

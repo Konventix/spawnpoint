@@ -1,4 +1,4 @@
-module gitlab.sxcs.de/spawnpoint/spawnpoint
+module github.com/konventix/spawnpoint
 
 go 1.26.5
 

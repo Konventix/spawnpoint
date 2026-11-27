@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 // LabelCreatedBy marks GameBuilds the version watcher created.

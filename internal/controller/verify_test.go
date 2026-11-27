@@ -33,8 +33,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/verifier"
 )
 
 var _ = Describe("GameBuild verification", func() {

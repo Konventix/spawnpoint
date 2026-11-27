@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/internal/api/gen"
 )
 
 // ProblemTypeBase is the prefix of the domain-specific problem types (spec §7).

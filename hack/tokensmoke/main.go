@@ -34,7 +34,7 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam/steamtest"
+	"github.com/konventix/spawnpoint/internal/steam/steamtest"
 )
 
 type account struct {

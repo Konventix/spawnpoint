@@ -30,9 +30,9 @@ import (
 
 	sdkpb "agones.dev/agones/pkg/sdk"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/rcon"
+	"github.com/konventix/spawnpoint/internal/verifier"
 )
 
 // fakeSDK records what the sidecar does with the Agones SDK. The template controller's

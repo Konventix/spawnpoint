@@ -51,16 +51,16 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/tokenclaim"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/ui"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api"
+	"github.com/konventix/spawnpoint/internal/controller"
+	"github.com/konventix/spawnpoint/internal/notify"
+	"github.com/konventix/spawnpoint/internal/sidecar"
+	"github.com/konventix/spawnpoint/internal/steam"
+	"github.com/konventix/spawnpoint/internal/tokenclaim"
+	"github.com/konventix/spawnpoint/internal/ui"
+	"github.com/konventix/spawnpoint/internal/verifier"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
 )
 

@@ -31,7 +31,7 @@ import (
 
 	"github.com/go-logr/logr"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
+	"github.com/konventix/spawnpoint/internal/rcon"
 )
 
 // FakeServerOptions configure the fake CS2 server (role fake-cs2, kind and tests only).

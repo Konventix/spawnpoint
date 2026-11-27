@@ -5,7 +5,7 @@ SXLAN RKE2 cluster. The source of truth is `Spawnpoint_SPEC.md` (German). Read t
 before changing anything. Kubebuilder conventions (layout, generated files, scaffold markers) are in
 `AGENTS.md` and apply here too.
 
-- Go module: `gitlab.sxcs.de/spawnpoint/spawnpoint`
+- Go module: `github.com/konventix/spawnpoint` (canonical repository on the operator's GitLab, public mirror at https://github.com/Konventix/spawnpoint)
 - API group: `spawnpoint.sxcs.de`, version `v1alpha1`
 - Pinned: Go toolchain in `go.mod`, tool versions in `Makefile`, Agones 1.61.0, Kubernetes 1.35
   (envtest and kind node image). Use `bin/kubebuilder` (`make kubebuilder`), not a global install.

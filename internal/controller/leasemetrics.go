@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 // allocationDuration is spawnpoint_allocation_duration_seconds (spec §13): time from creating a

@@ -30,8 +30,8 @@ import (
 	"golang.org/x/time/rate"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam/steamtest"
+	"github.com/konventix/spawnpoint/internal/steam"
+	"github.com/konventix/spawnpoint/internal/steam/steamtest"
 )
 
 const testKey = "0123456789ABCDEF0123456789ABCDEF"

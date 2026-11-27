@@ -31,7 +31,7 @@ import (
 
 	"github.com/go-logr/logr"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
+	"github.com/konventix/spawnpoint/internal/rcon"
 )
 
 // PasswordEnv is the environment variable the verifier reads the RCON password from. The password

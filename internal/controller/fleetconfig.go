@@ -24,7 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 // Defaults for FleetConfig, matching the RKE2 cluster (spec §6.2).

@@ -26,10 +26,10 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/internal/notify"
 )
 
 // DefaultMaxStreams is the default of Server.MaxStreams (--api-max-event-streams).

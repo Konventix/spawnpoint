@@ -30,7 +30,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/test/utils"
+	"github.com/konventix/spawnpoint/test/utils"
 )
 
 // namespace where the project is deployed in

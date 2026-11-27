@@ -23,7 +23,7 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/ui"
+	"github.com/konventix/spawnpoint/internal/ui"
 )
 
 // The controller caches only the game namespace and holds its leader election Lease in the release

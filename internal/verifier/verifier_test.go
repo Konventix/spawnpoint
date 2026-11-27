@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
+	"github.com/konventix/spawnpoint/internal/rcon"
 )
 
 const (

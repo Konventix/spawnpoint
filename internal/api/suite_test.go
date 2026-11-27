@@ -48,10 +48,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/oidctest"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/internal/api/oidctest"
 )
 
 const (

@@ -26,7 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 )
 
 var watcherLastSuccessDesc = prometheus.NewDesc("spawnpoint_version_watcher_last_success_timestamp_seconds",

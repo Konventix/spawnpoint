@@ -27,8 +27,8 @@ import (
 	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
 )
 
 // TokenVerifier validates bearer tokens.

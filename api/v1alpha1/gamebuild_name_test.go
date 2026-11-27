@@ -19,7 +19,7 @@ package v1alpha1_test
 import (
 	"testing"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 func TestGameBuildName(t *testing.T) {

@@ -34,9 +34,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
 )
 
 // reservedLabelKey matches label keys under the reserved prefixes, including subdomains (spec §5.2),

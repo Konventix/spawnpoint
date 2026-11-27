@@ -24,7 +24,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/ui"
+	"github.com/konventix/spawnpoint/internal/ui"
 )
 
 const roleUI = "ui"

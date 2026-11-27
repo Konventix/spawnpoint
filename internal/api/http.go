@@ -35,9 +35,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/api/openapi"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/api/openapi"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
 )
 
 // The security scheme of the contract.

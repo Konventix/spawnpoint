@@ -24,7 +24,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
+	"github.com/konventix/spawnpoint/internal/steam"
 )
 
 // fakeUpToDate answers ISteamApps/UpToDateCheck/v1 like Steam: current is the accepted version.
