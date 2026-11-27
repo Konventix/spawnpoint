@@ -1,5 +1,8 @@
 # CI
 
+> This is the canonical GitLab pipeline. The GitHub mirror runs the same lint, test and chart jobs
+> in `.github/workflows/ci.yml` and publishes nothing.
+
 Pipeline overview: `.gitlab-ci.yml` (lint, lint:chart, test, build:image on every MR and on main; manual
 `e2e`; release jobs on tags). See `docs/deployment.md` for releases.
 

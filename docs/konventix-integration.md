@@ -1,5 +1,10 @@
 # Konventix integration guide
 
+> **The client guide.** Written for the Konventix `SpawnpointDriver`, but nothing in the API is
+> specific to Konventix: any client that acquires, renews and releases leases follows the same flow.
+> Other clients can skip the Konventix-only parts (GameOps, the TMT2 `MatchHandler` in section 4.6);
+> label keys like `konventix.match-id` are just examples of client labels.
+
 For the Konventix developer who implements `SpawnpointDriver` (the `ServerProvider` of the GameOps
 module) and the TMT2 `MatchHandler`. It covers what you need to talk to Spawnpoint; TMT2's own API
 is documented separately.

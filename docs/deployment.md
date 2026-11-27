@@ -1,5 +1,12 @@
 # Deploying Spawnpoint
 
+> **Reference deployment.** This document covers the chart internals (namespaces, RBAC,
+> NetworkPolicies, CRD ownership, values) and how the SXLAN cluster deploys Spawnpoint: RKE2,
+> Rancher Fleet HelmOps, OpenBao with External Secrets, a private GitLab registry. Host names,
+> addresses and repositories such as `registry.sxcs.de`, `kubernetes/fleet-workloads` or
+> `10.97.142.200` belong to that setup. To install Spawnpoint on your own cluster, start with
+> [installation.md](installation.md).
+
 How Spawnpoint gets from a commit to the cluster: the Helm chart in `charts/spawnpoint/`, the release
 pipeline that publishes it, and the Fleet HelmOp in `kubernetes/fleet-workloads` that installs it into
 `spawnpoint-dev` and `spawnpoint`. Decisions behind it (German): [spec §19](../Spawnpoint_SPEC.md#19-offene-punkte)

@@ -1,5 +1,9 @@
 # Operating Spawnpoint
 
+> Paths like `kubernetes/fleet-workloads` and the VictoriaMetrics/VictoriaLogs/grafana-operator
+> stack are those of the reference deployment. The metrics, alerts, runbooks and LogsQL queries apply
+> to every installation.
+
 Metrics, alerts, dashboards and logs of a Spawnpoint release (spec §13), and what to do when an alert
 fires. Everything is delivered GitOps-style through the Helm chart, the way the Konventix chart does
 it: the chart renders the scrape targets, the alert rules and the Grafana dashboards when

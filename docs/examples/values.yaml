@@ -1,0 +1,63 @@
+# Example values for charts/spawnpoint on your own cluster (docs/installation.md).
+# Every value not set here keeps the chart default (charts/spawnpoint/values.yaml).
+# Maps are merged with the defaults: set a key to null to drop a default annotation.
+
+gameNamespace: cs2
+
+image:
+  repository: registry.example.org/spawnpoint
+  tag: "0.1.0-rc.12"
+imagePullSecrets:
+  - name: spawnpoint-pull        # must exist in BOTH namespaces
+
+controller:
+  goldenPVC:
+    create: true                 # cs2-golden in the game namespace, kept on uninstall
+    storageClass: ceph-rbd-retain
+    size: 200Gi
+  volumeSnapshotClass: csi-rbd-snap
+  verifyStorageClass: ceph-rbd
+  fleetStorageClass: ceph-rbd
+  metallbAddressPool: gameserver
+  fleetMaxReplicas: 20           # <= address pool size and node capacity
+  steam:
+    optional: false              # Secret spawnpoint-steam must exist (LAN mode: see below)
+  webhook:
+    url: https://tournament.example.org/hooks/spawnpoint   # "" disables webhooks
+
+api:
+  oidc:
+    issuerURL: https://idp.example.org/application/o/spawnpoint/
+    audience: spawnpoint
+  ingress:
+    enabled: true
+    className: nginx
+    host: spawnpoint.example.org
+    tlsSecretName: spawnpoint-api-tls
+    annotations:                          # merged with the chart defaults: null removes one
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24   # or null for no allow-list
+
+ui:
+  enabled: true
+  timeZone: Europe/Berlin
+  addressPoolSize: 41            # size of the address pool, for the status page
+  ingress:
+    className: nginx
+    host: spawnpoint-status.internal.example.org
+    tlsSecretName: spawnpoint-ui-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8    # the page has no login
+
+networkPolicy:
+  apiFromNamespaces: [tournament]        # namespaces of in-cluster API clients
+  metricsFromNamespaces: [monitoring]
+  internalIngressFrom:                   # pods of your ingress controller
+    - namespace: ingress-nginx
+      podLabels:
+        app.kubernetes.io/name: ingress-nginx
+        app.kubernetes.io/component: controller
+
+monitoring:
+  enabled: false

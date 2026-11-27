@@ -1,5 +1,9 @@
 # LAN runbook: running Spawnpoint at SXLAN
 
+> **A real event runbook.** Written for SXLAN's crew and cluster (one game server node, MetalLB pool
+> `gameserver`, Konventix and TMT2 driving the matches). Node names, addresses and numbers are that
+> site's; the method (capacity math, checklists, incident handling) applies to any event.
+
 For the operator on duty at a LAN event (SXLAN, about 160 players). It assumes the release is already
 deployed ([deployment.md](deployment.md)), monitoring is on ([operations.md](operations.md), alert
 runbooks there) and Konventix drives the matches ([konventix-integration.md](konventix-integration.md)).
