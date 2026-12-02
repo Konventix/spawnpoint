@@ -171,11 +171,12 @@ the `scope` claim in that form; that is untested.
 
 ## Images and registry
 
-- The **Spawnpoint image** has to be built from this repository and pushed to a registry your
-  cluster can pull from: `make docker-build docker-push IMG=<registry>/spawnpoint:<tag>`. There is no
-  public image yet. If the registry is private, the pull secret must exist **under the same name in
-  both namespaces**, because the controller starts pods with the Spawnpoint image (sidecar,
-  verification pod) in the game namespace.
+- The **Spawnpoint image** is published at `ghcr.io/konventix/spawnpoint` (`edge` follows `main`,
+  `X.Y.Z` per release, see [installation.md](installation.md#1-get-the-image-and-the-chart)); the
+  cluster needs egress to it, or you mirror it or build your own
+  (`make docker-build docker-push IMG=<registry>/spawnpoint:<tag>`). If the registry is private, the
+  pull secret must exist **under the same name in both namespaces**, because the controller starts
+  pods with the Spawnpoint image (sidecar, verification pod) in the game namespace.
 - The **CS2 image** is [`joedwards32/cs2`](https://hub.docker.com/r/joedwards32/cs2), pinned by digest
   in `images.cs2`. Spawnpoint replaces its `entry.sh` with an embedded, patched copy
   (`internal/controller/assets/cs2-entry.sh`) that has to match the pinned image. Change the digest
