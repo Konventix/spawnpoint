@@ -1,15 +1,13 @@
 # Operating Spawnpoint
 
-> Paths like `kubernetes/fleet-workloads` and the VictoriaMetrics/VictoriaLogs/grafana-operator
-> stack are those of the reference deployment. The metrics, alerts, runbooks and LogsQL queries apply
-> to every installation.
+> The VictoriaMetrics/VictoriaLogs/grafana-operator stack is the one the reference deployment uses.
+> The metrics, alerts, runbooks and LogsQL queries apply to every installation; adapt the
+> stack-specific parts (datasource uids, Alertmanager routing) to yours.
 
 Metrics, alerts, dashboards and logs of a Spawnpoint release (spec §13), and what to do when an alert
-fires. Everything is delivered GitOps-style through the Helm chart, the way the Konventix chart does
-it: the chart renders the scrape targets, the alert rules and the Grafana dashboards when
-`monitoring.enabled` is set in the HelmOp values, and the cluster's VictoriaMetrics stack, VictoriaLogs
-and grafana-operator pick them up (`kubernetes/fleet-workloads`, `infrastructure/victoria-metrics`,
-`infrastructure/victoria-logs`, `infrastructure/grafana`).
+fires. Everything is delivered GitOps-style through the Helm chart: the chart renders the scrape targets,
+the alert rules and the Grafana dashboards when `monitoring.enabled` is set in the release values, and
+the cluster's VictoriaMetrics stack, VictoriaLogs and grafana-operator pick them up.
 
 Two namespaces per release (docs/deployment.md): Spawnpoint's own pods (controller, api, ui, version
 watcher) and with them its metrics, alerts and monitoring objects are in the **release namespace**
@@ -70,21 +68,19 @@ dashboards therefore aggregate gauges with `max`, counters (only the leader coun
 ### What the stack needs
 
 - **Scraping:** vmagent selects every VMServiceScrape in the cluster (the stack's default), and the
-  chart's NetworkPolicies admit the namespaces in `networkPolicy.metricsFromNamespaces` (default
-  `victoria-metrics`) to the controller's `metrics` and the api's `http` port. Nothing to do in the stack.
+  chart's NetworkPolicies admit the namespaces in `networkPolicy.metricsFromNamespaces` (empty
+  by default: set it to your scraper's namespace, e.g. `victoria-metrics`) to the controller's `metrics` and the api's `http` port. Nothing to do in the stack.
 - **Rules:** vmalert selects every VMRule. Nothing to do.
 - **Dashboards:** the Grafana CR in `grafana` carries `dashboards: grafana`; the JSON uses the stack's
   datasource uids `VictoriaMetrics` (type `prometheus`) and `VictoriaLogs`
-  (`victoriametrics-logs-datasource`, plugin installed by `infrastructure/grafana/grafana.yaml`) as
+  (`victoriametrics-logs-datasource`, a Grafana plugin you must install) as
   defaults of its datasource variables. The dashboard uids are fixed and every dashboard has a
   namespace variable, so only one release per Grafana installs them (production, `spawnpoint`); the
   dev release sets `monitoring.dashboards.enabled: false` and is selected in the same dashboards
   (until production exists, the dev release ships them).
-- **Alertmanager:** the stack routes by alert name to its default receiver (`email`), with
-  `severity="info"` blackholed. There is no route for `team="spawnpoint"` yet, so Spawnpoint alerts
-  go to the default receiver, like Konventix's `team="konventix"`. A route of its own (for example
-  a LAN-ops mail address or a chat webhook during the event) goes into
-  `infrastructure/victoria-metrics/fleet.yaml`, `alertmanager.config`:
+- **Alertmanager:** every Spawnpoint alert carries `team="spawnpoint"`. Without a route for it the
+  alerts go to your default receiver. A route of its own (for example a LAN-ops mail address or a
+  chat webhook during the event) goes into your Alertmanager configuration:
 
   ```yaml
   route:
@@ -103,10 +99,9 @@ dashboards therefore aggregate gauges with `max`, counters (only the leader coun
 
   Dev alerts carry `namespace="spawnpoint-dev"`; add `- namespace="spawnpoint"` to the matchers to
   page only for production and let the dev ones fall through to the default receiver (or a blackhole).
-- **Agones:** its controller metrics are not scraped in this cluster. The game server dashboard
-  derives Ready/Allocated from Spawnpoint's metrics. To get Agones' own series, a VMServiceScrape for
-  `agones-controller` (port `http`, `/metrics`) in `infrastructure/observability/` would do; nothing
-  in Spawnpoint depends on it.
+- **Agones:** its controller metrics are not scraped by the chart. The game server dashboard
+  derives Ready/Allocated from Spawnpoint's metrics. To get Agones' own series, add a VMServiceScrape
+  for `agones-controller` (port `http`, `/metrics`); nothing in Spawnpoint depends on it.
 
 ### Build and verification placement
 
@@ -114,8 +109,8 @@ The build Job (steamcmd download, tens of GB) runs without toleration and node s
 lands on the tainted game server node, and has resources (`controller.build.resources`: requests
 500m/1Gi, memory limit 2Gi, no CPU limit). The verification test pod runs on the game server node
 (`controller.verify.*`), because CS2 needs AVX. A build Job stuck `Pending` means no other node
-fits its requests; do not add the game server toleration to fix it (incident 2026-10-05: node
-reboot during a build there). Spec §6.3.
+fits its requests; do not add the game server toleration to fix it (a node
+reboot during a build there would kill it). Spec §6.3.
 
 ### Build retention
 
@@ -223,7 +218,7 @@ NetworkPolicy `spawnpoint-controller` and the VMServiceScrape target in vmagent.
 No api replica answers for 5 minutes. Konventix cannot lease, renew or release servers, and new game
 server pods cannot claim a GSLT (they wait in `token-claim`).
 **What to do:** `kubectl -n spawnpoint get pods -l app.kubernetes.io/component=api`; readiness needs the
-cache sync and the OIDC keys (Authentik reachable, `api.oidc.issuerURL` correct). Check the api log
+cache sync and the OIDC keys (OIDC provider reachable, `api.oidc.issuerURL` correct). Check the api log
 for `OIDC` errors.
 
 ### SpawnpointAPIReplicaDown
@@ -302,14 +297,13 @@ succeeded for more than `versionWatcherStaleAfter` (30 minutes), or never in thi
 (metric 0: `versionWatcher.enabled: false`, the CronJob is missing). Each successful run writes the
 time and the Steam build it saw into the ConfigMap `spawnpoint-version-watcher` in the game namespace.
 Nothing is broken yet, but the next CS2 update is not built and up-to-date clients cannot join
-(incident 2026-10-07: `cs2-dev` had the watcher off and kept 1.41.8.8 after 1.41.8.9). The status
+(seen once: a dev release with the watcher off stayed on the previous CS2 version after an update). The status
 page shows the same warning as a banner.
 **What to do:**
 1. `kubectl -n cs2 get configmap spawnpoint-version-watcher -o yaml`: `lastSuccess`, `buildId`. Missing:
    the watcher never succeeded here.
 2. `kubectl -n spawnpoint get cronjob spawnpoint-version-watcher`. Not found: the release has
-   `versionWatcher.enabled: false`; set it to `true` in the HelmOp values (`kubernetes/fleet-workloads`,
-   `apps/spawnpoint*/`), every release needs its own watcher.
+   `versionWatcher.enabled: false`; set it to `true` in the release values, every release needs its own watcher.
 3. CronJob present: `kubectl -n spawnpoint get jobs -l app.kubernetes.io/component=version-watcher` and the
    log of the last failed pod (Logs dashboard, container `watcher`; `kubectl logs <pod> -c steamcmd`):
    steamcmd cannot reach Steam (Steam down, no internet in the LAN: expected, silence it), `Forbidden`
@@ -355,7 +349,7 @@ fallback, reserves the full size up front, about 61 GB, so that build fails with
 (steamcmd: disk full) if that much is not free. Snapshots do not count against the PVC.
 **What to do:** check the numbers (`kubelet_volume_stats_used_bytes{namespace="cs2",
 persistentvolumeclaim="cs2-golden"}` in Grafana Explore). Grow the PVC if its StorageClass allows it
-(`allowVolumeExpansion` of `ceph-rbd-retain`; otherwise ask the cluster admins):
+(`allowVolumeExpansion` of `block-retain`; otherwise ask the cluster admins):
 `kubectl -n cs2 patch pvc cs2-golden -p '{"spec":{"resources":{"requests":{"storage":"300Gi"}}}}'`
 or `controller.goldenPVC.size` when the chart created it. The filesystem grows at the next mount (the
 next build Job). Leftovers of aborted downloads live in `steamapps/downloading` and `steamapps/temp`
@@ -381,7 +375,7 @@ replacements. If they keep coming back, someone deletes accounts by hand on the 
 
 Steam Web API calls of one method keep failing for 15 minutes.
 **What to do:** controller log (`steam` errors): 401/403 means the key in `spawnpoint-steam` is
-invalid or revoked (OpenBAO `workloads/konventix/social`), 429 rate limiting (it backs off by
+invalid or revoked (check the secret in your secret store), 429 rate limiting (it backs off by
 itself), 5xx/timeouts a Steam outage (servers with a token keep running; new ones need a free
 account from the pool).
 

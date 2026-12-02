@@ -40,7 +40,7 @@ body:
       label: Environment
       description: Kubernetes distribution and version, Agones version, CSI driver, LoadBalancer implementation, OIDC provider.
       placeholder: |
-        Kubernetes: RKE2 1.35
+        Kubernetes: 1.35 (distribution)
         Agones: 1.61.0
         CSI: ceph-csi-rbd 3.17
         LoadBalancer: MetalLB 0.16 (L2)

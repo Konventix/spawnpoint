@@ -1,7 +1,8 @@
 # CI
 
-> This is the canonical GitLab pipeline. The GitHub mirror runs the same lint, test and chart jobs
-> in `.github/workflows/ci.yml` and publishes nothing.
+> This describes the maintainer's GitLab pipeline. The GitHub mirror runs the same lint, test and
+> chart jobs in `.github/workflows/ci.yml`; `.github/workflows/release.yml` publishes the public image
+> and chart to GHCR.
 
 Pipeline overview: `.gitlab-ci.yml` (lint, lint:chart, test, build:image on every MR and on main; manual
 `e2e`; release jobs on tags). See `docs/deployment.md` for releases.
@@ -13,14 +14,14 @@ Pipeline overview: `.gitlab-ci.yml` (lint, lint:chart, test, build:image on ever
 credentials -> release through the in-cluster Service, webhooks, status UI smoke), then
 `make kind-undeploy` and `make test-e2e` against one kind cluster created inside a `docker:dind`
 service. The release and its CRDs are removed before the kubebuilder suite, which installs its own
-CRDs and controller. It is green on the shared VM runner `vm-gitlab-runner-3-alpha` (about 21 minutes
+CRDs and controller. It is green on a shared VM runner (about 21 minutes
 cold: about 7 for the cluster with Agones, snapshot controller, csi-hostpath and MetalLB, about 4 for
 the chart flow's image build and 2 for its smoke, about 8 for the Go suite).
 
 What the job needs, and why:
 
-- Runner: a VM runner (`vm-gitlab-runner-3-alpha`/`-bravo`) whose docker executor allows the dind
-  service to run privileged with cgroup v2. The LXC runners `ct-gitlab-runner-1/2` are not used.
+- Runner: a VM runner whose docker executor allows the dind service to run privileged with
+  cgroup v2. LXC runners cannot nest kind and are not used.
 - The daemon is reached without TLS: `DOCKER_HOST=tcp://docker:2375`, `DOCKER_TLS_CERTDIR=""`.
 - `KIND_API_SERVER_HOST=docker`: the kind API server runs inside the dind service, so
   `hack/kind-up.sh` binds it to 0.0.0.0, adds the hostname to the certificate and rewrites the
@@ -43,6 +44,6 @@ service is destroyed with the job anyway.
 
 ## Runner notes
 
-- `ct-gitlab-runner-1` has run out of disk before; image-heavy jobs (build:image, e2e) belong on the VM
+- LXC runners have run out of disk before; image-heavy jobs (build:image, e2e) belong on the VM
   runners.
 - Cache uploads to the runner cache occasionally answer 500 and are retried; this does not fail the job.

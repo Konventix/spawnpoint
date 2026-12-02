@@ -14,7 +14,7 @@ the RCON password back by webhook. When the match is over, the client releases t
 server is thrown away. Game updates, Steam login tokens and stuck servers are Spawnpoint's problem,
 not the client's.
 
-It was built for [SXLAN](https://sxlan.de), a LAN party with about 160 seats, as the server provider
+It was built for the [SXLAN](https://sxlan.de) LAN party as the server provider
 of [Konventix](https://github.com/Konventix/konventix), and has run the CS2 tournaments there since
 autumn 2026. Nothing in the API is specific to Konventix.
 
@@ -112,10 +112,10 @@ The full picture, with the reasoning behind each choice, is in
 | Storage | a CSI driver **with VolumeSnapshot support** + external-snapshotter | Production: Ceph RBD (ceph-csi 3.17). kind: csi-hostpath. Golden PVC ≈ 2× the install size (200 Gi). Clones must be copy-on-write to be cheap. |
 | Network | a **LoadBalancer** implementation that handles **UDP** | Production: MetalLB with a dedicated address pool. One IP per concurrent server. |
 | Nodes | x86-64 **with AVX** for CS2, labelled and tainted `sxcs.de/workload=gameserver` | The label key is fixed for now. Whole CPUs (Guaranteed QoS) recommended. |
-| Auth | an **OIDC provider** that issues client-credentials JWTs with a `scope` claim | Production: Authentik. Scopes `spawnpoint:leases`, `spawnpoint:credentials`, `spawnpoint:builds`. |
+| Auth | an **OIDC provider** that issues client-credentials JWTs with a `scope` claim | Any OIDC provider works (Authentik, Keycloak, ...). Scopes `spawnpoint:leases`, `spawnpoint:credentials`, `spawnpoint:builds`. |
 | Steam | a dedicated Steam account + **Web API key** (optional) | For the GSLT pool. Without one, run templates with `steamToken: disabled` (LAN mode). |
 | Egress | Steam CDN and `api.steampowered.com` | steamcmd downloads, version checks, GSLT management. |
-| Registry | somewhere to push the Spawnpoint image | There is no public image yet. |
+| Registry | a way to pull the Spawnpoint image | Published at `ghcr.io/konventix/spawnpoint` (see [Container image and chart](#container-image-and-chart)); a private mirror works too. |
 | Optional | VictoriaMetrics operator, grafana-operator, an Ingress controller or Gateway API | Monitoring, the status page and the API from outside the cluster. |
 
 Details, sizing and how to check each item: [docs/requirements.md](docs/requirements.md).
@@ -139,7 +139,7 @@ clones, LoadBalancer IPs, webhooks and credentials.
 
 ## Install on a real cluster
 
-[docs/installation.md](docs/installation.md) walks through it: build and push the image, prepare
+[docs/installation.md](docs/installation.md) walks through it: choose the image, prepare
 namespaces, nodes, storage and the address pool, create the OIDC client and secrets, install
 `charts/spawnpoint` with Helm, then create your first template and lease.
 
@@ -161,6 +161,20 @@ The client guide ([docs/konventix-integration.md](docs/konventix-integration.md)
 Konventix, valid for any client) covers webhooks, SSE, renew, resync after an outage and errors. The
 contract is [api/openapi/spawnpoint.yaml](api/openapi/spawnpoint.yaml).
 
+## Container image and chart
+
+The release workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) publishes
+
+| Artefact | Reference | Tags |
+|---|---|---|
+| Container image (one image, all roles) | `ghcr.io/konventix/spawnpoint` | `edge` and `sha-<short>` for every push to `main`; `X.Y.Z` (and `latest` for final releases) for every `vX.Y.Z` tag |
+| Helm chart (OCI) | `oci://ghcr.io/konventix/charts/spawnpoint` | `X.Y.Z` of the release tag, its default image is the same version |
+
+Honest state: nothing is published until the workflow has run. The older tags (`v0.1.0-rc.*`,
+`api-v0.2.*`) predate the AGPL relicensing and the Go module rename and have no GHCR image. The
+installation docs therefore apply to `main` (image `edge`) and to releases made from the next tag
+on. [docs/installation.md](docs/installation.md#1-get-the-image-and-the-chart) has the details.
+
 ## Documentation
 
 | Document | What it covers |
@@ -171,8 +185,8 @@ contract is [api/openapi/spawnpoint.yaml](api/openapi/spawnpoint.yaml).
 | [docs/konventix-integration.md](docs/konventix-integration.md) | writing a client against the REST API |
 | [docs/operations.md](docs/operations.md) | metrics, alerts with runbooks, dashboards, logs |
 | [docs/ui.md](docs/ui.md) | the read-only status page |
-| [docs/deployment.md](docs/deployment.md) | chart internals (RBAC, NetworkPolicies, CRD ownership) and the reference GitOps deployment |
-| [docs/lan-runbook.md](docs/lan-runbook.md) | a real event runbook: capacity, checklists, incidents |
+| [docs/deployment.md](docs/deployment.md) | chart internals (RBAC, NetworkPolicies, CRD ownership) and a GitOps deployment example |
+| [docs/lan-runbook.md](docs/lan-runbook.md) | an event runbook from a LAN party deployment: capacity, checklists, incidents |
 | [Spawnpoint_SPEC.md](Spawnpoint_SPEC.md) | the full design specification (German), the source of truth for behaviour |
 
 ## Limitations
@@ -181,10 +195,12 @@ contract is [api/openapi/spawnpoint.yaml](api/openapi/spawnpoint.yaml).
   are written for the [`joedwards32/cs2`](https://github.com/joedwards32/CS2) image. The model
   (template, build, lease) is generic, but other games need code.
 - **One cluster, one operator.** No multi-tenancy, quotas or multi-cluster placement.
-- **Some site conventions are fixed:** the game node label and taint `sxcs.de/workload=gameserver`
-  and the API group `spawnpoint.sxcs.de`. Storage classes, snapshot class, address pool and images
-  are configurable.
-- **No public container image or chart yet.** Build the image yourself (`make docker-build`).
+- **Two names are fixed and historical:** the game node label and taint `sxcs.de/workload=gameserver`
+  and the API group `spawnpoint.sxcs.de`. They predate the public release and existing clusters
+  depend on them. Storage classes, snapshot class, address pool and images are configurable.
+- **Releases are young.** The container image and the Helm chart are published to GHCR from the
+  first release made after the public move; until then `edge` (built from `main`) is the only
+  published image. See below.
 - **The design spec is in German.** The English docs cover what you need to run and integrate it.
 
 ## Contributing
@@ -195,7 +211,7 @@ setup, the rules the code follows, and the CLA. Report security problems private
 
 ## License
 
-Copyright © 2026 Markus Kohn. Licensed under the GNU Affero General Public License, version 3 or
+Copyright © 2026 Markus Kohn (<hello@konventix.de>). Licensed under the GNU Affero General Public License, version 3 or
 later; see [LICENSE](LICENSE).
 
 The AGPL allows any use, including commercial use. If you run a modified Spawnpoint as a network

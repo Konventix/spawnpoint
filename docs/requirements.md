@@ -7,12 +7,12 @@ minor versions are untested.
 
 | Component | Tested with | Required? |
 |---|---|---|
-| Kubernetes | 1.35 (RKE2 in production, kind locally) | yes |
+| Kubernetes | 1.35 (a production cluster and kind locally) | yes |
 | Agones | 1.61.0 | yes |
-| CSI driver with snapshots | ceph-csi-rbd 3.17.1 (production), csi-hostpath (kind) | yes |
+| CSI driver with snapshots | ceph-csi-rbd 3.17.1 (production deployment), csi-hostpath (kind) | yes |
 | external-snapshotter (CRDs + snapshot-controller) | v8.5 | yes |
 | LoadBalancer implementation | MetalLB 0.16 (L2) | yes |
-| OIDC provider | Authentik | yes, for the REST API |
+| OIDC provider | Authentik (any provider that issues client-credentials JWTs) | yes, for the REST API |
 | Steam account with Web API key | | only for public servers (GSLTs) |
 | Ingress controller or Gateway API | ingress-nginx | only to reach the API or status page from outside the cluster |
 | VictoriaMetrics operator, grafana-operator | | only for `monitoring.enabled` |
@@ -64,9 +64,9 @@ You need:
 
   | Purpose | Chart value | Production | Notes |
   |---|---|---|---|
-  | golden PVC | `controller.goldenPVC.storageClass` | `ceph-rbd-retain` | `reclaimPolicy: Retain`, so an uninstall never loses the install |
-  | snapshots | `controller.volumeSnapshotClass` | `csi-rbd-snap` | `deletionPolicy: Delete`, so build retention frees space |
-  | clones (servers, verification pod) | `controller.fleetStorageClass`, `controller.verifyStorageClass` | `ceph-rbd` | same driver as the snapshot class |
+  | golden PVC | `controller.goldenPVC.storageClass` | `block-retain` | `reclaimPolicy: Retain`, so an uninstall never loses the install |
+  | snapshots | `controller.volumeSnapshotClass` | `block-snap` | `deletionPolicy: Delete`, so build retention frees space |
+  | clones (servers, verification pod) | `controller.fleetStorageClass`, `controller.verifyStorageClass` | `block` | same driver as the snapshot class |
 
 - **Size:** the golden PVC needs at least twice the install size, because a full reinstall
   reserves the whole download up front. 200 Gi in production, with the install at about 69 GB. Each
@@ -128,7 +128,7 @@ Per game server pod with the template defaults (`resources: {cpu: "2", memory: 4
 | `sidecar` | 100m | 64 Mi |
 | `agones-sdk` (added by Agones) | as set in the Agones values, e.g. 50m | e.g. 64 Mi |
 
-Measured on CS2 1.41.8 ([lan-runbook.md](lan-runbook.md#12a-measured-load-2026-10-05-cs2-dev-cs2-14188-rke2-agent-gs-1)):
+Measured on CS2 1.41.8 ([lan-runbook.md](lan-runbook.md#12a-measured-load-2026-10-05-cs2-dev-cs2-14188-game-node-1)):
 an idle server with the map loaded uses about 0.07 cores and 800 MiB, a server with 9 bots about
 0.14 cores (peak 0.18) and 850 MiB. 2 CPU / 4 Gi is generous. 1 CPU with 2 to 3 Gi per server is a
 common choice once you have measured your own matches with real players. Leave room for one
@@ -151,8 +151,8 @@ The REST API accepts bearer JWTs from exactly one issuer:
   | `spawnpoint:credentials` | `GET /v1/leases/{id}/credentials` |
   | `spawnpoint:builds` | `POST /v1/builds/{name}/promote` |
 
-Authentik is used in production (an OAuth2 provider per Spawnpoint instance, scope mappings for the
-three scopes). Other providers such as Keycloak or Zitadel should work if their access tokens carry
+Authentik is what Spawnpoint is tested with (an OAuth2 provider per Spawnpoint instance, scope mappings
+for the three scopes). Other providers such as Keycloak or Zitadel should work if their access tokens carry
 the `scope` claim in that form; that is untested.
 
 ## Steam

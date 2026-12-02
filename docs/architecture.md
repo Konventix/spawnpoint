@@ -33,7 +33,7 @@ Spawnpoint is that provider for your own cluster:
 - **Spawnpoint** in between owns everything that is specific to running CS2 on Kubernetes: game
   files, updates, Steam tokens, IP addresses, credentials, readiness and cleanup.
 
-Match logic is deliberately out of scope. At SXLAN the client (Konventix) hands the leased server to
+Match logic is deliberately out of scope. In the reference deployment the client (Konventix) hands the leased server to
 [TMT2](https://github.com/JensForstmann/tmt2), which drives the match over RCON and log HTTP.
 Spawnpoint never talks to TMT2.
 
@@ -124,7 +124,7 @@ status:
   phase: Ready
   gameServerName: cs2-competitive-abcde-xyz12
   build: cs2-12345678
-  endpoint: {host: 10.99.142.111, port: 27015, tvPort: 27020}
+  endpoint: {host: 192.0.2.111, port: 27015, tvPort: 27020}
   credentialsRef: lease-d74377905d39a64b-credentials
   allocatedAt: "2026-10-04T18:00:00Z"
   expiresAt: "2026-10-04T20:00:00Z"

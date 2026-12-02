@@ -59,19 +59,19 @@ external fonts or CDNs, so the page works in the LAN without internet.
 - `static/app.js` fetches the current URL every 10 s (`--ui-refresh`, at least 5 s) and swaps the
   `<body>`, which keeps the scroll position; it pauses while the tab is hidden and marks the footer
   "Connection lost" when a refresh fails. Without JavaScript a `<noscript>` meta refresh reloads the page.
-- **Times are rendered on the server in Europe/Berlin** (`--ui-timezone`, tzdata embedded in the
-  binary): the LAN and its staff are in Germany, and a screen with a wrong system zone shows the right
-  time anyway. Relative times ("in 1h 20m", "5m ago") are rendered by the server too and recomputed
+- **Times are rendered on the server in UTC by default** (`--ui-timezone` / `ui.timeZone`, any
+  IANA zone, tzdata embedded in the binary): a screen with a wrong system zone shows the right time
+  anyway. Relative times ("in 1h 20m", "5m ago") are rendered by the server too and recomputed
   every second by the script against the server's clock (`data-now`), so countdowns are live even
   when the client's clock is off.
 
 ## Security
 
-- **No login in the app.** Access is limited by the network: the Ingress is on the internal face only
-  (class `nginx`, 10.97.142.200) with `nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8`,
-  and the NetworkPolicy `spawnpoint-ui` admits only RKE2's ingress-nginx pods
-  (`kube-system`, `app.kubernetes.io/name=rke2-ingress-nginx`, `app.kubernetes.io/component=controller`;
-  `networkPolicy.internalIngressFrom`).
+- **No login in the app.** Access is limited by the network: expose the Ingress on an internal
+  face only (e.g. class `nginx` with `nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24`),
+  and the NetworkPolicy `spawnpoint-ui` admits only the ingress controller's pods
+  (by default namespace `ingress-nginx`, `app.kubernetes.io/name=ingress-nginx`,
+  `app.kubernetes.io/component=controller`; `networkPolicy.internalIngressFrom`).
 - **Read-only:** only `GET` and `HEAD`, everything else is 405. RBAC: Role `spawnpoint-ui` from the
   markers in `internal/ui/rbac.go` (`config/rbac/ui/role.yaml`), `get`/`list`/`watch` on the four CRDs,
   GameServers, Fleets, Services, `events.k8s.io` Events and the ConfigMap `spawnpoint-version-watcher`
@@ -93,13 +93,13 @@ external fonts or CDNs, so the page works in the LAN without internet.
 
   ```yaml
   nginx.ingress.kubernetes.io/auth-url: http://ak-outpost-<name>.authentik.svc.cluster.local:9000/outpost.goauthentik.io/auth/nginx
-  nginx.ingress.kubernetes.io/auth-signin: https://spawnpoint.cloud.sxcs.de/outpost.goauthentik.io/start?rd=$scheme://$http_host$escaped_request_uri
+  nginx.ingress.kubernetes.io/auth-signin: https://spawnpoint.example.org/outpost.goauthentik.io/start?rd=$scheme://$http_host$escaped_request_uri
   nginx.ingress.kubernetes.io/auth-response-headers: Set-Cookie,X-authentik-username,X-authentik-groups
   nginx.ingress.kubernetes.io/auth-snippet: proxy_set_header X-Forwarded-Host $http_host;
   ```
 
   (plus a proxy provider in forward-auth mode and an outpost; check the snippet annotations are allowed
-  on RKE2's ingress-nginx).
+  on your ingress-nginx).
 
 ## Deployment
 
@@ -108,29 +108,29 @@ Chart values (`charts/spawnpoint/values.yaml`, [deployment.md](deployment.md)):
 ```yaml
 ui:
   enabled: true                       # default false; values-dev.yaml: true
-  addressPoolSize: 41                 # MetalLB pool gameserver 10.99.142.110-150
-  timeZone: Europe/Berlin
+  addressPoolSize: 41                 # size of your MetalLB pool (default 10)
+  timeZone: UTC
   refresh: 10s
   versionWatcherStaleAfter: 30m       # warn after this long without a successful watcher run
   ingress:
-    enabled: true
+    enabled: true                     # default false
     className: nginx
-    host: spawnpoint.cloud.sxcs.de    # dev release: spawnpoint-dev.cloud.sxcs.de
+    host: spawnpoint.example.org
     tlsSecretName: spawnpoint-ui-tls
     annotations:
-      cert-manager.io/cluster-issuer: letsencrypt-prod
-      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
 ```
 
-**DNS:** the internal resolver needs `spawnpoint.cloud.sxcs.de` and `spawnpoint-dev.cloud.sxcs.de` →
-`10.97.142.200`, exactly like `tmt.cloud.sxcs.de` (fleet-workloads `apps/tmt2/tmt2.yaml`). The
-certificate comes from cert-manager (DNS-01) regardless.
+**DNS:** if the page is only reachable internally, the internal resolver needs the host (here
+`spawnpoint.example.org`) → the ingress controller's address. The certificate can come from
+cert-manager (DNS-01) regardless.
 
 Flags of the role: `--ui-bind-address` (`:8080`), `--namespace` (the game namespace),
 `--release-namespace` (default `$POD_NAMESPACE`, which the chart sets from the Downward API; where
 `--ui-leader-lease` and `--ui-api-deployment` are looked up), `--ui-leader-lease`
-(`f059856e.sxcs.de`), `--ui-api-deployment` (`spawnpoint-api`), `--ui-address-pool-size` (41),
-`--ui-webhook-window` (1h), `--ui-refresh` (10s), `--ui-timezone` (`Europe/Berlin`),
+(`f059856e.sxcs.de`), `--ui-api-deployment` (`spawnpoint-api`), `--ui-address-pool-size` (41; the chart passes `ui.addressPoolSize`),
+`--ui-webhook-window` (1h), `--ui-refresh` (10s), `--ui-timezone` (`UTC`),
 `--ui-version-watcher-stale-after` (30m).
 
 ## Tests

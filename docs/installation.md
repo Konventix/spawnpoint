@@ -5,11 +5,11 @@ first lease. Check [requirements.md](requirements.md) first: Agones, snapshot-ca
 LoadBalancer for UDP, labelled game nodes and an OIDC provider must already be in place.
 
 The examples use the namespaces `spawnpoint` (Spawnpoint itself) and `cs2` (game servers), and the
-files in [`docs/examples/`](examples/). The reference deployment (Rancher Fleet, OpenBao, External
-Secrets) is described in [deployment.md](deployment.md); it is one way of doing the steps below
+files in [`docs/examples/`](examples/). A GitOps deployment (Rancher Fleet HelmOps, an external
+secret store) is described in [deployment.md](deployment.md); it is one way of doing the steps below
 with GitOps.
 
-1. [Build and push the image](#1-build-and-push-the-image)
+1. [Get the image and the chart](#1-get-the-image-and-the-chart)
 2. [Namespaces and Agones](#2-namespaces-and-agones)
 3. [Game server nodes](#3-game-server-nodes)
 4. [Storage classes](#4-storage-classes)
@@ -22,17 +22,46 @@ with GitOps.
 11. [Running an event](#11-running-an-event)
 12. [Upgrades and uninstall](#12-upgrades-and-uninstall)
 
-## 1. Build and push the image
+## 1. Get the image and the chart
 
-There is no public image yet. Build from a release tag (`git tag -l 'v*'`) or from `main`:
+The release workflow publishes one container image and the Helm chart to GHCR:
+
+| | Reference | Tags |
+|---|---|---|
+| Image | `ghcr.io/konventix/spawnpoint` | `edge` and `sha-<short>` (every push to `main`), `X.Y.Z` and, for final releases, `latest` (every `vX.Y.Z` tag) |
+| Chart | `oci://ghcr.io/konventix/charts/spawnpoint` | `X.Y.Z` (every `vX.Y.Z` tag) |
+
+**What exists today.** Nothing is published until the workflow has run, and the older tags
+(`v0.1.0-rc.*`, `api-v0.2.*`) predate the AGPL relicensing and the module rename: they have no GHCR
+image and are not what these docs describe. These instructions apply to `main` (image `edge`, chart
+from a checkout) and to the releases made from the next tag on. Until the first such release, install
+the chart from a checkout of `main` and use `image.tag: edge`:
 
 ```sh
-git checkout <tag>                      # e.g. v0.1.0
-make docker-build docker-push IMG=registry.example.org/spawnpoint:0.1.0
+git clone https://github.com/Konventix/spawnpoint && cd spawnpoint
+helm upgrade --install spawnpoint charts/spawnpoint -n spawnpoint --set image.tag=edge -f my-values.yaml
 ```
 
-The same image runs every role (controller, api, ui, version watcher) and the containers the
-controller adds to game server pods (sidecar, token-claim, rcon-init, verifier).
+From the first release on, use the published chart, whose default image is the same version:
+
+```sh
+helm upgrade --install spawnpoint oci://ghcr.io/konventix/charts/spawnpoint --version <X.Y.Z> \
+  -n spawnpoint -f my-values.yaml
+```
+
+Pin by digest for production (`image.digest`), and prefer an exact version over `edge`/`latest`.
+If a package is not yet public, `docker pull` and `helm pull` answer with an authentication error;
+see the repository's package settings.
+
+**Build it yourself** (a fork, a private registry, or to test a change). The same image runs every
+role (controller, api, ui, version watcher) and the containers the controller adds to game server
+pods (sidecar, token-claim, rcon-init, verifier):
+
+```sh
+make docker-build docker-push IMG=registry.example.org/spawnpoint/spawnpoint:dev
+```
+
+then set `image.repository` and `image.tag` (and `imagePullSecrets`) accordingly.
 
 ## 2. Namespaces and Agones
 
@@ -66,8 +95,8 @@ You need a StorageClass for the golden PVC (ideally `reclaimPolicy: Retain`), on
 CSI driver) and a VolumeSnapshotClass of that driver. With ceph-csi, for example:
 
 ```sh
-kubectl get storageclass ceph-rbd ceph-rbd-retain
-kubectl get volumesnapshotclass csi-rbd-snap
+kubectl get storageclass block block-retain
+kubectl get volumesnapshotclass block-snap
 ```
 
 Other names go into `controller.goldenPVC.storageClass`, `controller.fleetStorageClass`,
@@ -145,10 +174,10 @@ most:
 | Key | What |
 |---|---|
 | `gameNamespace` | `cs2`. Required. Must exist. |
-| `image.repository`, `image.tag`, `imagePullSecrets` | your image from step 1. Leave `image.digest` empty unless you pin it. |
+| `image.repository`, `image.tag`, `imagePullSecrets` | default: `ghcr.io/konventix/spawnpoint` at the chart's version. Set them for `edge`, a mirror or your own build (step 1). Leave `image.digest` empty unless you pin it. |
 | `crds.install` | `true` for exactly one release per cluster. A second release (e.g. dev next to prod) sets `false`. |
 | `controller.goldenPVC.create` | `true` creates `cs2-golden` (200 Gi) in the game namespace; it is kept on uninstall. |
-| `controller.*StorageClass`, `controller.volumeSnapshotClass` | from step 4. |
+| `controller.goldenPVC.storageClass`, `controller.*StorageClass`, `controller.volumeSnapshotClass` | from step 4. Required, no defaults. |
 | `controller.metallbAddressPool`, `controller.fleetMaxReplicas` | from step 5. |
 | `controller.steamToken`, `controller.steam.optional` | `required`/`false` with a Steam key, `disabled`/`true` in LAN mode. |
 | `controller.webhook.url` | where `lease.*` and `build.*` events go; `""` turns webhooks off. |
@@ -159,12 +188,12 @@ most:
 | `networkPolicy.internalIngressFrom` | the pods of your ingress controller (namespace and labels), if you use an Ingress. |
 | `monitoring.enabled` | VMServiceScrapes, VMRule and GrafanaDashboards ([operations.md](operations.md)). |
 
-The chart defaults for Ingress hosts, annotations and the ingress controller selector are those of
-the reference deployment. Override them, and note that Helm merges maps: an annotation you do not
-want must be set to `null` explicitly (the example values show how).
+The chart ships no site-specific defaults: Ingress and Gateway are off, there are no hosts or
+source-range annotations (set them for your network), the time zone of the status page is UTC, and
+the ingress controller selector is the upstream ingress-nginx (namespace `ingress-nginx`).
 
 ```sh
-helm upgrade --install spawnpoint charts/spawnpoint -n spawnpoint -f my-values.yaml
+helm upgrade --install spawnpoint charts/spawnpoint -n spawnpoint -f my-values.yaml   # or the OCI chart from step 1
 
 kubectl -n spawnpoint get deploy,pods
 kubectl -n spawnpoint get lease f059856e.sxcs.de     # held by the controller pod (leader election)
@@ -183,8 +212,8 @@ kubectl -n spawnpoint create job --from=cronjob/spawnpoint-version-watcher first
 kubectl -n cs2 get gamebuilds -w
 ```
 
-The first build is a full install, about 61 GB from the Steam CDN (520 seconds on the reference
-cluster). It goes `Pending → Downloading → Snapshotting → Verifying → Verified`.
+The first build is a full install, about 61 GB from the Steam CDN (520 seconds on the measured
+reference cluster). It goes `Pending → Downloading → Snapshotting → Verifying → Verified`.
 Later updates are deltas or revalidations and download about 1 GB. If a build fails:
 
 ```sh
@@ -239,7 +268,7 @@ Writing a real client (webhooks, renew, resync, errors) is covered in
 ## 11. Running an event
 
 - Size the event first: servers per node, parallel matches, address pool and GSLT pool. The
-  [LAN runbook](lan-runbook.md#1-capacity-planning) shows how this was done for SXLAN.
+  [LAN runbook](lan-runbook.md#1-capacity-planning) shows how this was done for a LAN party.
 - Switch templates to `buildPolicy: manual` before the event. New builds are still downloaded and
   verified; you promote one between rounds with `POST /v1/builds/<name>/promote` (scope
   `spawnpoint:builds`) or by setting `spec.promotedBuild` on the template.
@@ -249,8 +278,8 @@ Writing a real client (webhooks, renew, resync, errors) is covered in
 
 ## 12. Upgrades and uninstall
 
-- **Upgrade:** check out the new tag, build and push the image, `helm upgrade` with the new
-  `image.tag`. Read the upgrade notes in [deployment.md](deployment.md#upgrade-notes). A change to
+- **Upgrade:** `helm upgrade` with the new chart version (its image follows), or with a new
+  `image.tag` if you build your own. Read the upgrade notes in [deployment.md](deployment.md#upgrade-notes). A change to
   the pod template (new sidecar flags, a new `entry.sh`) rolls every Fleet once: Ready servers are
   replaced, Allocated servers keep running.
 - **CRDs** are rendered from templates, so they are upgraded with the release that installs them
