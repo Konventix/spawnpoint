@@ -9,15 +9,16 @@ info:
 
     ## Authentication and authorization
 
-    Every endpoint under `/v1` requires `Authorization: Bearer <JWT>`. Authentik is the only
-    issuer: clients obtain an access token with the OIDC client-credentials flow from Authentik's
-    token endpoint (`https://<authentik>/application/o/token/`; the `tokenUrl` of the `authentik`
-    security scheme is a placeholder for it). Authentik never calls Spawnpoint.
+    Every endpoint under `/v1` requires `Authorization: Bearer <JWT>`. A single OIDC
+    provider is the only issuer: clients obtain an access token with the OIDC client-credentials flow
+    from the provider's token endpoint (`https://<idp>/application/o/token/` for Authentik; the
+    `tokenUrl` of the `oidc` security scheme is a placeholder for it). The provider never calls
+    Spawnpoint.
 
-    Spawnpoint validates every token locally: signature against the JWKS from Authentik's discovery
-    document (`<issuer>/.well-known/openid-configuration`, cached, refetched on an unknown `kid`),
-    `iss` (the issuer URL of the Spawnpoint application in Authentik), `aud` (must contain the
-    client id of the Authentik OAuth2 provider for Spawnpoint; configurable in Spawnpoint), `exp`
+    Spawnpoint validates every token locally: signature against the JWKS from the provider's
+    discovery document (`<issuer>/.well-known/openid-configuration`, cached, refetched on an unknown
+    `kid`), `iss` (the issuer URL configured in Spawnpoint), `aud` (must contain the client id of the
+    OAuth2 provider for Spawnpoint; configurable in Spawnpoint), `exp`
     and `nbf`. Scopes are read from the space-separated `scope` claim.
 
     | Scope | Grants |
@@ -56,7 +57,7 @@ info:
       (`application/json`).
     * Headers: `X-Spawnpoint-Event-Id: <event id>` (same as `id` in the body, for deduplication) and
       `X-Spawnpoint-Signature: sha256=<hex>`, where `<hex>` is the lowercase hex HMAC-SHA256 of the
-      raw request body, keyed with the shared webhook secret (stored in OpenBAO). Receivers must
+      raw request body, keyed with the shared webhook secret. Receivers must
       verify the signature over the raw bytes before parsing, with a constant-time comparison.
     * Any `2xx` response acknowledges the event. Any other status, a timeout (10 s) or a connection
       error triggers a retry with exponential backoff (1 s, doubling, at most 5 min between
@@ -75,12 +76,13 @@ info:
       There is no ordering guarantee across resources.
     * Events never contain credentials.
   contact:
-    name: SXLAN
+    name: Spawnpoint maintainers
+    url: https://github.com/Konventix/spawnpoint
 servers:
-  - url: https://spawnpoint-api.cloud.sxcs.de
-    description: Production (namespace `cs2`) through the internal ingress, reachable from 10.0.0.0/8 only. Only `/v1` is routed.
-  - url: https://spawnpoint-api-dev.cloud.sxcs.de
-    description: Development instance (namespace `cs2-dev`) through the internal ingress, 10.0.0.0/8 only.
+  - url: https://spawnpoint-api.example.org
+    description: Example production instance through an internal ingress. Only `/v1` is routed.
+  - url: https://spawnpoint-api-dev.example.org
+    description: Example development instance.
   - url: http://localhost:4010
     description: Local mock for client development (`npx @stoplight/prism-cli mock api/openapi/spawnpoint.yaml`).
 tags:
@@ -102,7 +104,7 @@ paths:
       tags: [templates]
       operationId: listTemplates
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: List templates
       responses:
         '200':
@@ -125,7 +127,7 @@ paths:
       tags: [templates]
       operationId: getTemplate
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Get a template with its active build and ready servers
       responses:
         '200':
@@ -150,7 +152,7 @@ paths:
       tags: [leases]
       operationId: listLeases
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: List leases (resync)
       description: |
         Lists leases, for example to resynchronize client state after an outage or missed
@@ -233,7 +235,7 @@ paths:
       tags: [leases]
       operationId: createLease
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Request a lease (asynchronous, idempotent)
       description: |
         Creates a lease for one server of the given template. Allocation is asynchronous: the
@@ -280,7 +282,7 @@ paths:
                 phase: Ready
                 build: cs2-12345678
                 endpoint:
-                  host: 10.99.142.111
+                  host: 192.0.2.111
                   port: 27015
                   tvPort: 27020
                 labels:
@@ -328,7 +330,7 @@ paths:
       tags: [leases]
       operationId: getLease
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Get phase, endpoint and expiry of a lease
       description: |
         Returns the lease. After `DELETE` the lease may show its previous phase for a moment, then
@@ -354,7 +356,7 @@ paths:
       tags: [leases]
       operationId: releaseLease
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Release a lease (idempotent)
       description: |
         Releases the lease: the game server and its credentials are deleted asynchronously.
@@ -387,7 +389,7 @@ paths:
       tags: [leases]
       operationId: getLeaseCredentials
       security:
-        - authentik: ['spawnpoint:credentials']
+        - oidc: ['spawnpoint:credentials']
       summary: Get the RCON and server password of a ready lease (audited)
       description: |
         Returns the server's credentials. Every call is written to the audit log (client id, lease
@@ -424,7 +426,7 @@ paths:
       tags: [leases]
       operationId: renewLease
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Extend the TTL of a lease
       description: |
         Sets the lease's total TTL to `ttlSeconds`. The TTL counts from `allocatedAt`, so the new
@@ -473,7 +475,7 @@ paths:
       tags: [capacity]
       operationId: getCapacity
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Ready servers per template
       responses:
         '200':
@@ -494,7 +496,7 @@ paths:
       tags: [builds]
       operationId: listBuilds
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: List builds and their phases
       description: Newest first (by `startedAt`, builds without `startedAt` first).
       responses:
@@ -518,7 +520,7 @@ paths:
       tags: [builds]
       operationId: getBuild
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Get a build
       responses:
         '200':
@@ -545,7 +547,7 @@ paths:
       tags: [builds]
       operationId: promoteBuild
       security:
-        - authentik: ['spawnpoint:builds']
+        - oidc: ['spawnpoint:builds']
       summary: Activate a build on a template with buildPolicy manual
       description: |
         Makes the build the active build of the given template. The template's fleet is then
@@ -597,7 +599,7 @@ paths:
       tags: [events]
       operationId: streamEvents
       security:
-        - authentik: ['spawnpoint:leases']
+        - oidc: ['spawnpoint:leases']
       summary: Server-sent event stream (best effort)
       description: |
         A `text/event-stream` (WHATWG Server-Sent Events) of all events, for dashboards and
@@ -717,15 +719,15 @@ x-webhooks:
 
 components:
   securitySchemes:
-    authentik:
+    oidc:
       type: oauth2
       description: |
-        Bearer JWT issued by Authentik (OIDC client-credentials flow), validated locally by
+        Bearer JWT issued by an OIDC provider (client-credentials flow), validated locally by
         Spawnpoint (see "Authentication and authorization" in `info.description`). `tokenUrl` is a
-        placeholder for the Authentik token endpoint `https://<authentik>/application/o/token/`.
+        placeholder for the provider's token endpoint.
       flows:
         clientCredentials:
-          tokenUrl: https://authentik.example/application/o/token/
+          tokenUrl: https://idp.example.org/application/o/token/
           scopes:
             'spawnpoint:leases': Read templates, capacity and builds; create, read, list, renew and release leases; SSE events.
             'spawnpoint:credentials': Read the credentials of a ready lease (audited).
@@ -1082,7 +1084,7 @@ components:
         host:
           type: string
           description: Player-facing IP address of the server (its LoadBalancer service IP).
-          example: 10.99.142.111
+          example: 192.0.2.111
         port:
           type: integer
           format: int32
@@ -1142,7 +1144,7 @@ components:
         phase: Ready
         build: cs2-12345678
         endpoint:
-          host: 10.99.142.111
+          host: 192.0.2.111
           port: 27015
           tvPort: 27020
         labels:
@@ -1170,7 +1172,7 @@ components:
             phase: Ready
             build: cs2-12345678
             endpoint:
-              host: 10.99.142.111
+              host: 192.0.2.111
               port: 27015
               tvPort: 27020
             labels:
@@ -1196,7 +1198,7 @@ components:
           description: Password players need to join. Empty string if the server has none.
       example:
         rconPassword: c2VjcmV0LXJjb24tcGFzc3dvcmQ
-        serverPassword: sxlan-4711
+        serverPassword: lan-4711
 
     RenewRequest:
       type: object

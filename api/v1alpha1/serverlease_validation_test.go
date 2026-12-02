@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package v1alpha1_test
@@ -25,7 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 // Expected error substrings and shared values.
@@ -88,7 +78,7 @@ func TestServerLeaseCreateValidation(t *testing.T) {
 			l.Spec.AllocationDeadlineSeconds = new(int32(60))
 			l.Spec.Labels = labelMap{
 				"konventix.match-id":            "4711",
-				"konventix.sxcs.de/team":        "Team_A.1",
+				"example.org/team":              "Team_A.1",
 				"empty":                         "",
 				strings.Repeat("k", 63):         labelValue(strings.Repeat("v", 63)),
 				"example.com/" + "x":            "y",
@@ -196,7 +186,7 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 		Phase:          spawnpointv1alpha1.LeasePhaseReady,
 		GameServerName: gameServerName,
 		Build:          exampleBuild,
-		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.111", Port: 27015, TVPort: 27020},
+		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.111", Port: 27015, TVPort: 27020},
 		CredentialsRef: lease.Name + "-credentials",
 		AllocatedAt:    &now,
 		ExpiresAt:      &expires,
@@ -217,7 +207,7 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 		t.Fatalf("get: %v", err)
 	}
 	if got.Status.Phase != spawnpointv1alpha1.LeasePhaseReady || got.Status.Endpoint == nil ||
-		got.Status.Endpoint.Host != "10.99.142.111" || !got.Status.ExpiresAt.Equal(&expires) {
+		got.Status.Endpoint.Host != "192.0.2.111" || !got.Status.ExpiresAt.Equal(&expires) {
 		t.Fatalf("status not persisted: %+v", got.Status)
 	}
 

@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 // Package ui is the read-only status page of Spawnpoint (role ui, spec §13 "Status-Oberfläche"):
@@ -25,7 +15,7 @@ import (
 	"fmt"
 	"time"
 
-	// Europe/Berlin must load in the distroless image, which has no zoneinfo.
+	// UTC must load in the distroless image, which has no zoneinfo.
 	_ "time/tzdata"
 
 	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
@@ -38,8 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 )
 
 // Defaults of the ui flags.
@@ -48,10 +38,10 @@ const (
 	// DefaultLeaderLease is the controller's leader election Lease (LeaderElectionID in cmd/main.go).
 	DefaultLeaderLease   = "f059856e.sxcs.de"
 	DefaultAPIDeployment = "spawnpoint-api"
-	// DefaultAddressPoolSize is the size of the MetalLB pool gameserver (10.99.142.110-150, spec §6.2).
+	// DefaultAddressPoolSize is the size of the MetalLB pool gameserver of the reference deployment (spec §6.2).
 	DefaultAddressPoolSize = 41
 	DefaultWebhookWindow   = time.Hour
-	DefaultTimeZone        = "Europe/Berlin"
+	DefaultTimeZone        = "UTC"
 	DefaultRefresh         = 10 * time.Second
 	// DefaultWatcherStaleAfter is how old the version watcher's last successful run may be (it runs
 	// every 5 minutes); the alert SpawnpointVersionWatcherStale uses the same default.

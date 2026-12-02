@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Konventix/spawnpoint/security/advisories/new
+    about: Please report security problems privately, not as an issue.
+  - name: Konventix
+    url: https://github.com/Konventix/konventix
+    about: Questions about the Konventix side of the integration (GameOps, TMT2) belong there.

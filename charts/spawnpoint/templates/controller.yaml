@@ -54,11 +54,11 @@ spec:
             - --metrics-bind-address=:8080
             - --metrics-secure=false
             - --golden-pvc={{ $c.goldenPVC.name }}
-            - --volume-snapshot-class={{ $c.volumeSnapshotClass }}
+            - --volume-snapshot-class={{ required "controller.volumeSnapshotClass is required" $c.volumeSnapshotClass }}
             - --steamcmd-image={{ .Values.images.steamcmd }}
             - --cs2-image={{ .Values.images.cs2 }}
-            - --verify-storage-class={{ $c.verifyStorageClass }}
-            - --fleet-storage-class={{ $c.fleetStorageClass }}
+            - --verify-storage-class={{ required "controller.verifyStorageClass is required" $c.verifyStorageClass }}
+            - --fleet-storage-class={{ required "controller.fleetStorageClass is required" $c.fleetStorageClass }}
             - --fleet-max-replicas={{ $c.fleetMaxReplicas }}
             - --metallb-address-pool={{ $c.metallbAddressPool }}
             - --lease-retention={{ $c.leaseRetention }}
@@ -207,7 +207,7 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: {{ .storageClass }}
+  storageClassName: {{ required "controller.goldenPVC.storageClass is required with goldenPVC.create" .storageClass }}
   resources:
     requests:
       storage: {{ .size }}

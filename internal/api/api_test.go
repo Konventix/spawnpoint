@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package api
@@ -43,11 +33,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/auth"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/gen"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api/oidctest"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api/auth"
+	"github.com/konventix/spawnpoint/internal/api/gen"
+	"github.com/konventix/spawnpoint/internal/api/oidctest"
+	"github.com/konventix/spawnpoint/internal/notify"
 )
 
 func mustQuantity(s string) resource.Quantity { return resource.MustParse(s) }
@@ -400,14 +390,14 @@ func TestCreateLease(t *testing.T) {
 		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		s.AllocatedAt = &now
 		s.ExpiresAt = &metav1.Time{Time: now.Add(time.Hour)}
-		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.111", Port: 27015, TVPort: 27020}
+		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.111", Port: 27015, TVPort: 27020}
 		s.Build = "cs2-1"
 	})
 	h.expect(h.do(http.MethodPost, "/v1/leases/"+name+"/renew", map[string]any{"ttlSeconds": 7000}), http.StatusOK, "")
 	resp = h.do(http.MethodPost, "/v1/leases", body, withKey(key))
 	h.expect(resp, http.StatusOK, "")
 	resp.decode(t, &lease)
-	if lease.Phase != "Ready" || lease.Endpoint == nil || lease.Endpoint.Host != "10.99.142.111" || lease.TtlSeconds != 7000 {
+	if lease.Phase != "Ready" || lease.Endpoint == nil || lease.Endpoint.Host != "192.0.2.111" || lease.TtlSeconds != 7000 {
 		t.Fatalf("replayed lease %+v", lease)
 	}
 
@@ -547,7 +537,7 @@ func TestLeaseLifecycleEndpoints(t *testing.T) {
 		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		s.AllocatedAt = &now
 		s.ExpiresAt = &metav1.Time{Time: now.Add(20 * time.Minute)}
-		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.112", Port: 27015, TVPort: 27020}
+		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.112", Port: 27015, TVPort: 27020}
 		s.Build = "cs2-1"
 	})
 	// Ready but without credentialsRef yet.

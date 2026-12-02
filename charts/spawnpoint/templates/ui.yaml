@@ -115,13 +115,13 @@ spec:
       protocol: TCP
 {{- if $u.ingress.enabled }}
 ---
-# Internal face only (class nginx, 10.97.142.200), certificate via cert-manager, nginx refuses every
+# Internal face only (class nginx), certificate via cert-manager, nginx refuses every
 # client outside 10/8. The page has no login of its own (docs/ui.md).
 {{ include "spawnpoint.internalIngress" (dict "root" . "component" "ui" "name" "spawnpoint-ui" "ingress" $u.ingress "service" $u.service.name "paths" (list "/")) }}
 {{- end }}
 {{- if $u.gateway.enabled }}
 ---
-# Gateway API successor of the Ingress above (platform ADR-0038).
+# Gateway API successor of the Ingress above .
 {{ include "spawnpoint.internalGateway" (dict "root" . "component" "ui" "name" "spawnpoint-ui" "gateway" $u.gateway "service" $u.service.name "port" $u.service.port "paths" (list "/")) }}
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}

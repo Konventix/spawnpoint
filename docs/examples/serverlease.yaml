@@ -1,0 +1,13 @@
+# A lease created directly as a CR, without the REST API (docs/installation.md, step 10).
+# Clients normally use POST /v1/leases, which derives the name from the Idempotency-Key.
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: ServerLease
+metadata:
+  name: lease-smoke-test
+  namespace: cs2
+spec:
+  templateRef: cs2-competitive
+  idempotencyKey: smoke-test-1
+  ttlSeconds: 3600
+  labels:
+    purpose: smoke-test

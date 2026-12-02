@@ -1,4 +1,4 @@
-{{/* Ingress on the internal face (class nginx, 10.97.142.200, 10/8 whitelist), shared by the api
+{{/* Ingress on the internal face (class nginx), shared by the api
 (only /v1) and the ui (everything). Input: (dict "root" $ "component" "api" "name" "spawnpoint-api"
 "ingress" .Values.api.ingress "service" "spawnpoint-api" "paths" (list "/v1")). The backend is always
 the Service port named http; no other port (the api's internal claim port) can be routed. */}}

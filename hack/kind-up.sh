@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Creates a local kind cluster that mirrors the parts of the RKE2 cluster Spawnpoint depends on:
-#   - Kubernetes 1.35 (RKE2 runs 1.35.7)
+# Creates a local kind cluster that mirrors the parts of a production cluster Spawnpoint depends on:
+#   - Kubernetes 1.35 (the version production runs)
 #   - Agones 1.61.0, game servers in namespace cs2 (the game namespace), allocator and ping disabled
 #   - namespace spawnpoint, the release namespace make kind-deploy installs the chart into
-#   - VolumeSnapshot CRDs + snapshot-controller and csi-driver-host-path as a stand-in for ceph-csi-rbd,
-#     exposed under the same class names the cluster uses (ceph-rbd, ceph-rbd-retain, csi-rbd-snap)
+#   - VolumeSnapshot CRDs + snapshot-controller and csi-driver-host-path as a stand-in for a CSI block driver,
+#     exposed under the same class names the cluster uses (block, block-retain, block-snap)
 #   - MetalLB 0.16.1 (L2) with an address pool "gameserver" from the kind docker network, so the
 #     per-GameServer LoadBalancer Services get IPs (autoAssign off: only Services naming the pool)
-#   - an untainted worker for system workloads (like rke2-agent-1..5) and a worker labelled and
-#     tainted like rke2-agent-gs-1 (sxcs.de/workload=gameserver)
+#   - an untainted worker for system workloads (like the production workers) and a worker labelled and
+#     tainted like the production game server node (sxcs.de/workload=gameserver)
 #
 # Difference to Ceph: hostpath volumes are node-local. The CSI plugin is pinned to the gameserver
 # node and the StorageClasses only allow that node (allowedTopologies), so the scheduler places every
@@ -29,7 +29,7 @@ HOSTPATH_VERSION="${HOSTPATH_VERSION:-v1.18.0}"
 GAMESERVER_NAMESPACE="${GAMESERVER_NAMESPACE:-cs2}"
 # Spawnpoint's own namespace (make kind-deploy); the game namespace above holds what it manages.
 RELEASE_NAMESPACE="${RELEASE_NAMESPACE:-spawnpoint}"
-# Same MetalLB version as the RKE2 cluster. The pool has the cluster's name; its range comes from
+# Same MetalLB version as production. The pool has the cluster's name; its range comes from
 # the kind docker network unless METALLB_RANGE is set ("first-last").
 METALLB_VERSION="${METALLB_VERSION:-v0.16.1}"
 METALLB_POOL="${METALLB_POOL:-gameserver}"
@@ -105,10 +105,10 @@ k patch statefulset csi-hostpathplugin --type merge -p '{"spec":{"template":{"sp
   "tolerations":[{"key":"sxcs.de/workload","operator":"Equal","value":"gameserver","effect":"NoSchedule"}]}}}}'
 k rollout status statefulset/csi-hostpathplugin --timeout=180s
 
-echo "--- StorageClasses and VolumeSnapshotClass named like the RKE2 cluster"
+echo "--- StorageClasses and VolumeSnapshotClass named like a production cluster"
 GS_NODE="$(k get nodes -l sxcs.de/workload=gameserver -o jsonpath='{.items[0].metadata.name}')"
 # allowedTopologies is immutable; recreate the classes if they differ (they hold no state).
-for sc in ceph-rbd ceph-rbd-retain; do
+for sc in block block-retain; do
   current="$(k get sc "$sc" -o jsonpath='{.allowedTopologies[0].matchLabelExpressions[0].values[0]}' 2>/dev/null || true)"
   [ "$current" = "$GS_NODE" ] || k delete sc "$sc" --ignore-not-found
 done
@@ -116,7 +116,7 @@ k apply -f - <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: ceph-rbd
+  name: block
 provisioner: hostpath.csi.k8s.io
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
@@ -129,7 +129,7 @@ allowedTopologies:
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: ceph-rbd-retain
+  name: block-retain
 provisioner: hostpath.csi.k8s.io
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
@@ -142,7 +142,7 @@ allowedTopologies:
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
 metadata:
-  name: csi-rbd-snap
+  name: block-snap
 driver: hostpath.csi.k8s.io
 deletionPolicy: Delete
 EOF
@@ -161,7 +161,7 @@ k create namespace "$RELEASE_NAMESPACE" --dry-run=client -o yaml | k apply -f -
 
 echo "--- MetalLB $METALLB_VERSION, address pool $METALLB_POOL"
 k apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml"
-# Like rke2-agent-gs-1, the tainted gameserver node announces the Service IPs of its pods
+# Like the production game server node, the tainted gameserver node announces the Service IPs of its pods
 # (externalTrafficPolicy: Local), so the speaker must run there.
 if [ -z "$(k -n metallb-system get daemonset speaker -o jsonpath='{.spec.template.spec.tolerations[?(@.key=="sxcs.de/workload")].key}')" ]; then
   k -n metallb-system patch daemonset speaker --type json -p \

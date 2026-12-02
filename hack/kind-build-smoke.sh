@@ -62,7 +62,7 @@ cleanup() {
   local pv
   pv="$(k get pvc "$GOLDEN" -o jsonpath='{.spec.volumeName}' 2>/dev/null)"
   k delete pvc "$GOLDEN" --ignore-not-found --wait=true --timeout=120s >/dev/null
-  # ceph-rbd-retain keeps the PV after the claim is gone
+  # block-retain keeps the PV after the claim is gone
   [ -z "$pv" ] || "$KUBECTL" --context "$CTX" delete pv "$pv" --ignore-not-found >/dev/null
   if [ "$CRD_EXISTED" = false ]; then
     "$KUBECTL" --context "$CTX" delete -f "$REPO_ROOT/config/crd/bases/" --ignore-not-found >/dev/null
@@ -85,7 +85,7 @@ k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: ${GOLDEN}}
-spec: {accessModes: [ReadWriteOnce], storageClassName: ceph-rbd-retain, resources: {requests: {storage: 1Gi}}}
+spec: {accessModes: [ReadWriteOnce], storageClassName: block-retain, resources: {requests: {storage: 1Gi}}}
 EOF
 
 # Stands in for steamcmd: writes an app manifest with the requested buildid onto the golden PVC.

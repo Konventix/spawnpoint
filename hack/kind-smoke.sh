@@ -22,7 +22,7 @@ cleanup() {
   local pv
   pv="$(k get pvc smoke-golden -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)"
   k delete pvc smoke-golden --ignore-not-found >/dev/null
-  # ceph-rbd-retain keeps the PV after the claim is gone
+  # block-retain keeps the PV after the claim is gone
   [ -z "$pv" ] || k delete pv "$pv" --ignore-not-found 2>/dev/null >/dev/null
 }
 cleanup # leftovers of an interrupted run
@@ -36,7 +36,7 @@ k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: smoke-golden}
-spec: {accessModes: [ReadWriteOnce], storageClassName: ceph-rbd-retain, resources: {requests: {storage: 1Gi}}}
+spec: {accessModes: [ReadWriteOnce], storageClassName: block-retain, resources: {requests: {storage: 1Gi}}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -60,7 +60,7 @@ k apply -f - >/dev/null <<EOF
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
 metadata: {name: smoke-snap}
-spec: {volumeSnapshotClassName: csi-rbd-snap, source: {persistentVolumeClaimName: smoke-golden}}
+spec: {volumeSnapshotClassName: block-snap, source: {persistentVolumeClaimName: smoke-golden}}
 EOF
 k wait --for=jsonpath='{.status.readyToUse}'=true volumesnapshot/smoke-snap --timeout=180s
 
@@ -88,7 +88,7 @@ spec:
             volumeClaimTemplate:
               spec:
                 accessModes: [ReadWriteOnce]
-                storageClassName: ceph-rbd
+                storageClassName: block
                 dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: smoke-snap}
                 resources: {requests: {storage: 1Gi}}
 EOF

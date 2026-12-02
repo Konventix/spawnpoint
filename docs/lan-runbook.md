@@ -1,6 +1,11 @@
-# LAN runbook: running Spawnpoint at SXLAN
+# LAN runbook: running Spawnpoint at a LAN party
 
-For the operator on duty at a LAN event (SXLAN, about 160 players). It assumes the release is already
+> **An event runbook from a LAN party deployment.** Written for one reference site (one game server
+> node, MetalLB pool `gameserver`, Konventix and TMT2 driving the matches). Node names, addresses
+> and numbers are example values from that kind of site, not yours; the method (capacity math,
+> checklists, incident handling) applies to any event.
+
+For the operator on duty at a LAN event (the example here has about 160 players). It assumes the release is already
 deployed ([deployment.md](deployment.md)), monitoring is on ([operations.md](operations.md), alert
 runbooks there) and Konventix drives the matches ([konventix-integration.md](konventix-integration.md)).
 Decisions and open points (German): [spec](../Spawnpoint_SPEC.md) §6, §8, §10, §19.
@@ -8,9 +13,9 @@ Decisions and open points (German): [spec](../Spawnpoint_SPEC.md) §6, §8, §10
 Names used below: production is release namespace `spawnpoint` and game namespace `cs2`, dev is
 `spawnpoint-dev` and `cs2-dev`, TMT2 is `tmt2` / `tmt2-dev`. The template is called
 `cs2-competitive`; use your real template names. Everything below is production unless it says dev.
-Never apply manifests by hand that Fleet owns (CLAUDE.md); the `kubectl patch` commands below change
-runtime state of CRs for the event, and anything that must outlive the event goes into
-`kubernetes/fleet-workloads` (see "Changes that must go through Git").
+Never apply manifests by hand that your GitOps controller owns; the `kubectl patch` commands below
+change runtime state of CRs for the event, and anything that must outlive the event goes into your
+GitOps repository (see "Changes that must go through Git").
 
 Status of the facts used here (real cluster, 2026-10-05): full CS2 install about 9 min (73 GB),
 snapshot about 3 s, a new game server is Ready 40-60 s after a Fleet change, one CS2 server is
@@ -42,7 +47,7 @@ Per game server pod (Guaranteed QoS, requests = limits):
 | init containers `token-claim`, `rcon-init` (100m each, run before `cs2`) | 0 (not counted next to the running containers) | 0 |
 | **Pod** | **2150m** | **about 4.13 Gi** |
 
-Node `rke2-agent-gs-1`: 14 vCPU, **12.5 CPU allocatable**, about 23 GiB.
+Node `game-node-1`: 14 vCPU, **12.5 CPU allocatable**, about 23 GiB.
 
 - CPU: 12500m / 2150m = 5.8, so **5 servers** (6 would need 12900m). The spec's "about 6" counts the
   2 CPU of `cs2` only. DaemonSets of the node (CNI, MetalLB speaker, log and metric agents, ceph-csi)
@@ -60,8 +65,8 @@ servers (Ready, idle) cost the same as Allocated ones, and the Fleet autoscaler 
 Check on the cluster (before the event, and whenever in doubt):
 
 ```sh
-kubectl describe node rke2-agent-gs-1 | sed -n '/Allocatable/,/System Info/p;/Allocated resources/,/Events/p'
-kubectl -n cs2 get pods -o wide --field-selector spec.nodeName=rke2-agent-gs-1
+kubectl describe node game-node-1 | sed -n '/Allocatable/,/System Info/p;/Allocated resources/,/Events/p'
+kubectl -n cs2 get pods -o wide --field-selector spec.nodeName=game-node-1
 kubectl -n cs2 get pods --field-selector status.phase=Pending      # starved servers / verification pod
 kubectl -n cs2 get pod <game server pod> -o jsonpath='{.status.qosClass}{"\n"}'   # must be Guaranteed
 ```
@@ -76,7 +81,7 @@ Assumption to replace with the real bracket: a round with 160 players in 5v5 is 
 once** (32 teams). Servers needed at the start of a round = matches + buffer (2-3 for a late match or
 re-lease) = **18-19**.
 
-| Game server nodes (same size as `rke2-agent-gs-1`) | Servers (CPU and memory) | Parallel matches, keeping 1 slot for verification and 2 buffer |
+| Game server nodes (same size as `game-node-1`) | Servers (CPU and memory) | Parallel matches, keeping 1 slot for verification and 2 buffer |
 | --- | --- | --- |
 | 1 | 5 | 2 |
 | 2 | 10 | 7 |
@@ -95,7 +100,7 @@ If matches are staggered, the lease create burst is smaller, but a lease waits o
 `allocationDeadlineSeconds` (default 300 s) for a free server, then it is `Failed`
 (`lease.failed`, reason `NoCapacity`). Konventix must retry, or the schedule must leave capacity.
 
-### 1.2a Measured load (2026-10-05, `cs2-dev`, CS2 1.41.8.8, rke2-agent-gs-1)
+### 1.2a Measured load (2026-10-05, `cs2-dev`, CS2 1.41.8.8, game-node-1)
 
 | Server state | CPU of the `cs2` container (5 min avg / peak) | Memory (working set) | CFS throttling |
 |---|---|---|---|
@@ -112,7 +117,7 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
 
 ### 1.3 MetalLB, GSLT, templates
 
-- **MetalLB:** pool `gameserver` has **41 IPs** (10.99.142.110-150), **shared** by `cs2` and
+- **MetalLB:** pool `gameserver` has **41 IPs** (192.0.2.110-150), **shared** by `cs2` and
   `cs2-dev`. Every GameServer, Ready or Allocated, holds one for its whole life. Check use:
   ```sh
   kubectl get svc -A -l app.kubernetes.io/component=gameserver-service --no-headers | wc -l
@@ -150,10 +155,9 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
    type must have AVX (spec §10). Kubelet `cpu-manager-policy=static` and `full-pcpus-only=true`,
    `cpuClass` label `spawnpoint.sxcs.de/cpu-class` only if templates select it. The build job
    deliberately avoids tainted nodes; the verification pod uses them.
-2. MetalLB: the pool is only advertised by `rke2-agent-gs-1` via `eth3` (spec §19). A new node must
+2. MetalLB: the pool is only advertised by `game-node-1` via its game network interface (spec §19). A new node must
    be added to the L2 advertisement for that interface, or its servers are unreachable. More than 41
-   servers also needs more addresses in the pool `gameserver` (`kubernetes/fleet-workloads`,
-   infrastructure) and `ui.addressPoolSize` plus `--ui-address-pool-size`.
+   servers also needs more addresses in the pool `gameserver` (your MetalLB configuration) and `ui.addressPoolSize` plus `--ui-address-pool-size`.
 3. Raise `controller.fleetMaxReplicas` and the GSLT reserve to match; raise
    `bufferSize` only for the round starts (2/3).
 4. Ceph: each server writes to a thin clone of a 200 Gi snapshot (`restoreSize`); check the cluster
@@ -171,9 +175,9 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
   full-install fallback needs the full space again), `kubectl -n cs2 get volumesnapshot`. Ask the Ceph
   admins for pool headroom (`ceph df`): every server is a clone.
 - [ ] Alert route for `team="spawnpoint"` to the LAN-ops address (operations.md "What the stack
-  needs", `infrastructure/victoria-metrics/fleet.yaml`); consider `monitoring.rules.buildDriftFor: 20m`
+  needs", your Alertmanager configuration); consider `monitoring.rules.buildDriftFor: 20m`
   for the event (default 60 m).
-- [ ] The HelmOp values for the event (1.3) merged and rolled out through `kubernetes/fleet-workloads`.
+- [ ] The HelmOp values for the event (1.3) merged and rolled out through your GitOps repository.
 - [ ] Rehearse in `cs2-dev` (not during the event window): the Steam outage and the Valve update items
   of the table above, if possible. Idea: a temporary NetworkPolicy in `cs2-dev` that blocks egress to
   Steam, then start a server with and without a GSLT.
@@ -203,16 +207,17 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
   and release dev leases; no dev builds (a dev verification pod runs on the same game node and
   takes a slot). Dev and prod share MetalLB pool, game node and Steam key (the memo carries the
   namespace, so each side deletes only its own accounts).
-- [ ] **Secrets in OpenBAO**, nothing printed:
+- [ ] **Secrets in your secret store**, nothing printed (example with a `vault`-style CLI; use
+  yours):
   ```sh
-  bao kv get -field=token kv/rke2/prod/workloads/konventix/tmt2 >/dev/null && echo tmt2-token ok
-  bao kv get -field=secret kv/rke2/prod/workloads/spawnpoint/webhook >/dev/null && echo webhook ok
-  bao kv get -field=STEAM_API_KEY kv/rke2/prod/workloads/konventix/social >/dev/null && echo steam-key ok
+  <secret-cli> get -field=token <path>/tmt2 >/dev/null && echo tmt2-token ok
+  <secret-cli> get -field=secret <path>/spawnpoint/webhook >/dev/null && echo webhook ok
+  <secret-cli> get -field=STEAM_API_KEY <path>/steam >/dev/null && echo steam-key ok
   kubectl -n spawnpoint get externalsecret                     # all SecretSynced / Ready
   ```
-  The TMT2 token is the access token of Konventix in `tmt2` (dev: `.../konventix/tmt2-dev`, pairs with
+  The TMT2 token is the access token of Konventix in `tmt2` (dev: its own path, pairs with
   `tmt2-dev`); a wrong-instance token gives 401 in TMT2 only when the first match is created.
-  Check the exact OpenBAO field names against what Konventix reads.
+  Check the exact field names against what Konventix reads.
 - [ ] **Steam key and pool:** `kubectl -n cs2 get ssa` shows the pool at its target size, most `Free`,
   none `Failed`; no `SpawnpointSteamAPIErrors`.
 
@@ -221,20 +226,20 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
 - [ ] **Alerts and dashboards:** Grafana folder "Spawnpoint": Overview (controller and api up, no firing
   alerts), Game servers (Ready equals buffer), Logs. `kubectl -n spawnpoint get pods` (controller 1,
   api 2, ui 1). Send a test mail through the alert route if it was changed.
-- [ ] **Status page** `https://spawnpoint.cloud.sxcs.de` is green on the desk screen; it needs the
-  internal DNS override `spawnpoint.cloud.sxcs.de` and `spawnpoint-api.cloud.sxcs.de` -> 10.97.142.200
-  (like `tmt.cloud.sxcs.de`). From the LAN: `curl -sI https://spawnpoint.cloud.sxcs.de | head -1`,
-  `curl -s https://spawnpoint.cloud.sxcs.de/api/ui/summary | head -c 300`.
+- [ ] **Status page** `https://spawnpoint.example.org` is green on the desk screen; it needs the
+  internal DNS override `spawnpoint.example.org` and `spawnpoint-api.example.org` -> 192.0.2.10
+  (like `tmt.example.org`). From the LAN: `curl -sI https://spawnpoint.example.org | head -1`,
+  `curl -s https://spawnpoint.example.org/api/ui/summary | head -c 300`.
 - [ ] **Buffer:** `bufferSize` = the matches that start in the first 15 minutes, capped by node
   capacity minus the verification slot (1.1). Servers need 40-60 s each, so raise it 10 minutes ahead:
   ```sh
   kubectl -n cs2 patch stpl cs2-competitive --type merge -p '{"spec":{"bufferSize":4}}'
   kubectl -n cs2 get stpl cs2-competitive -o jsonpath='{.status.readyReplicas}/{.spec.bufferSize}{"\n"}'
   ```
-- [ ] **Konventix connection test:** with an operator Authentik client (scopes `spawnpoint:leases`,
+- [ ] **Konventix connection test:** with an operator OIDC client (scopes `spawnpoint:leases`,
   `spawnpoint:credentials`) from the Konventix side or a LAN machine:
   ```sh
-  API=https://spawnpoint-api.cloud.sxcs.de/v1
+  API=https://spawnpoint-api.example.org/v1
   curl -s -H "Authorization: Bearer $TOKEN" $API/templates | head -c 400
   curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: lan-smoke-$(date +%s)" \
     -H 'Content-Type: application/json' -d '{"template":"cs2-competitive","ttlSeconds":900}' $API/leases
@@ -244,7 +249,7 @@ instead of 5, halving the node count of section 1.2. Measure with real players f
 - [ ] **Test match end to end**, with Konventix creating the TMT2 match (not by hand), two admins in a
   client: lease -> `lease.ready` -> credentials -> TMT2 match (`matchEndAction: NONE`) -> both players
   `connect <ip>:27015` -> play a round -> `MATCH_END` -> lease `Released` -> server replaced and the
-  buffer refilled. Use `tmt.cloud.sxcs.de` (prod). Verify the same game build is shown on the server and
+  buffer refilled. Use `tmt.example.org` (prod). Verify the same game build is shown on the server and
   on the clients.
 - [ ] **Dev vs prod:** the test match used `spawnpoint-api` and `tmt` (prod), not the `-dev` hosts, and
   Konventix's token and webhook URL point at prod.
@@ -306,7 +311,7 @@ What happens (spec §6.3, §6.4, §8):
 
 1. The version watcher (CronJob `spawnpoint-version-watcher`, every 5 min, namespace `spawnpoint`)
    sees a new Steam build ID and creates `GameBuild cs2-<buildid>`.
-2. The build job runs on a **non-game node** (never on `rke2-agent-gs-1`): anonymous steamcmd delta
+2. The build job runs on a **non-game node** (never on `game-node-1`): anonymous steamcmd delta
    fails with `Access Denied`, so it **revalidates** the installed files against the new build:
    about 8 min disk scan, then only the changed chunks (measured 07.10.2026: about 1 GB from Steam
    instead of 61 GB). Only if that is denied too, a full install (about 9 min, 61 GB). The
@@ -348,7 +353,7 @@ to start. Allocated servers keep running on the old build until their match ends
 ```sh
 # a) REST (operator client with scope spawnpoint:builds)
 curl -s -X POST -H "Authorization: Bearer $TOKEN_BUILDS" -H 'Content-Type: application/json' \
-  -d '{"template":"cs2-competitive"}' https://spawnpoint-api.cloud.sxcs.de/v1/builds/cs2-<buildid>/promote
+  -d '{"template":"cs2-competitive"}' https://spawnpoint-api.example.org/v1/builds/cs2-<buildid>/promote
 # b) directly on the CR
 kubectl -n cs2 patch stpl cs2-competitive --type merge -p '{"spec":{"promotedBuild":"cs2-<buildid>"}}'
 # then
@@ -407,7 +412,7 @@ kubectl -n cs2 get ssa                                                  # GSLT: 
 
 ### 3.6 Steam outage **[server side tested, clients untested]**
 
-Tested 2026-10-05 in `cs2-dev` with a NetworkPolicy that allowed only `10.0.0.0/8`: a newly
+Tested 2026-10-05 in `cs2-dev` with a NetworkPolicy that allowed only `192.0.2.0/24`: a newly
 starting server still claims its GSLT (cluster-internal), loads the map and becomes Ready as fast
 as usual; CS2 logs `AuthStatus (invalid): Waiting (Waiting for Steam login)` and keeps running;
 RCON, TMT2 control and leases work. Whether players can join while Steam is unreachable (their
@@ -424,7 +429,7 @@ only the Steam **Web API** is down.
 
 What is **not** known: how running servers and newly starting ones with a GSLT behave when Steam's game
 backend is unreachable (logon, VAC, server list), and whether clients can join servers **without**
-GSLT. The prototype logs "No Steam account token was specified" and enables VAC when it has no token.
+GSLT. The game server logs "No Steam account token was specified" and enables VAC when it has no token.
 
 Actions:
 
@@ -459,7 +464,7 @@ is live). Check or do it by hand:
 ```sh
 kubectl -n cs2 get sl -o custom-columns=LEASE:.metadata.name,PHASE:.status.phase,MATCH:.spec.labels.konventix\\.match-id,EXPIRES:.status.expiresAt
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"ttlSeconds":14400}' https://spawnpoint-api.cloud.sxcs.de/v1/leases/<id>/renew
+  -d '{"ttlSeconds":14400}' https://spawnpoint-api.example.org/v1/leases/<id>/renew
 # or on the CR (value is the new total, it can only grow, at most the template's maxTTLSeconds)
 kubectl -n cs2 patch sl <id> --type merge -p '{"spec":{"ttlSeconds":14400}}'
 ```
@@ -469,18 +474,18 @@ kubectl -n cs2 patch sl <id> --type merge -p '{"spec":{"ttlSeconds":14400}}'
 
 ### 3.8 Node failure
 
-All game servers run on `rke2-agent-gs-1` (single node): if it goes down, **every server and every
+All game servers run on `game-node-1` (single node): if it goes down, **every server and every
 running match is lost at once**. Leases go `Failed` (`GameServerLost`) after the GameServers disappear
 or become unhealthy, Konventix gets `lease.failed` for each. The MetalLB pool is advertised only by that
 node (spec §19), so no other node can take over the IPs.
 
 ```sh
 kubectl get nodes -o wide
-kubectl describe node rke2-agent-gs-1 | sed -n '/Conditions/,/Addresses/p'
+kubectl describe node game-node-1 | sed -n '/Conditions/,/Addresses/p'
 kubectl -n cs2 get gameservers,pods -o wide
 ```
 
-- Ask the platform team (Proxmox host `pve-node-107-13`, VM `rke2-agent-gs-1`) for the node first.
+- Ask your platform team or hypervisor admin (VM `game-node-1`) for the node first.
   After it returns, Agones recreates the servers through the Fleet; allow the 40-60 s per server and
   the burst of a whole round.
 - Mass `lease.failed`: Konventix must resume the matches from TMT2's round backups (3.4).
@@ -543,14 +548,14 @@ Alert runbooks: [operations.md section 4](operations.md#4-alerts).
 | Konventix does not hear about leases | controller log `Webhook delivery failed`; Konventix log | [SpawnpointWebhookFailing](operations.md#spawnpointwebhookfailing), [SpawnpointWebhookGaveUp](operations.md#spawnpointwebhookgaveup); Konventix resyncs with `GET /v1/leases` |
 | API 5xx / Konventix cannot lease | `kubectl -n spawnpoint get pods`, api log | [SpawnpointAPIErrors](operations.md#spawnpointapierrors), [SpawnpointAPIDown](operations.md#spawnpointapidown), [SpawnpointAPIReplicaDown](operations.md#spawnpointapireplicadown) |
 | Nothing reconciles (no new servers, no cleanup) | `kubectl -n spawnpoint get pods -l app.kubernetes.io/component=controller` | [SpawnpointControllerDown](operations.md#spawnpointcontrollerdown), [SpawnpointReconcileErrors](operations.md#spawnpointreconcileerrors); running matches are not affected |
-| Status page unreachable | DNS override to 10.97.142.200, `kubectl -n spawnpoint get pods`, ingress | Use Grafana and `kubectl` meanwhile |
+| Status page unreachable | DNS override to 192.0.2.10, `kubectl -n spawnpoint get pods`, ingress | Use Grafana and `kubectl` meanwhile |
 | TMT2 cannot reach the server | lease endpoint, TMT2 pod to `<ip>:27015` | Check the IP in the lease, NetworkPolicy `tmt2` <-> `cs2` (spec §12); never TMT2's own server pool |
-| TMT2 match: 401 | token in OpenBAO for the right instance (`tmt2` vs `tmt2-dev`) | Fix Konventix's ExternalSecret / token (2/T-1d) |
+| TMT2 match: 401 | token in the secret store for the right instance (`tmt2` vs `tmt2-dev`) | Fix Konventix's ExternalSecret / token (2/T-1d) |
 
 ### Changes that must go through Git
 
 `kubectl patch` on a `ServerTemplate` is immediate and fine for the event, but if the templates are
-rendered from Git (`kubernetes/fleet-workloads`), Fleet reverts a drifted field on its next sync.
+rendered from Git (your GitOps repository), Fleet reverts a drifted field on its next sync.
 Verify once, in a rehearsal, that a patched `buildPolicy` or `bufferSize` stays. Chart values
 (`fleetMaxReplicas`, `--steam-pool-*`, `monitoring.*`) always go through the HelmOp, and the change
 rolls the controller (a few seconds without reconciles, running matches are not affected).

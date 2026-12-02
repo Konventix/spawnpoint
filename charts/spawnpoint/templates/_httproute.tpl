@@ -1,6 +1,6 @@
-{{/* Gateway API on the internal face (the SXCS platform's ADR-0038), the successor of
+{{/* Gateway API on the internal face the successor of
 spawnpoint.internalIngress: one Gateway (HTTP + HTTPS listener for the host) and one HTTPRoute with
-the same path prefixes. The 10/8 allowlist is the platform's entrypoint rule now, no per-route
+the same path prefixes. Access rules belong to the Gateway or its entrypoint, no per-route
 policy. Input: (dict "root" $ "component" "ui" "name" "spawnpoint-ui" "gateway" .Values.ui.gateway
 "service" .Values.ui.service.name "port" .Values.ui.service.port "paths" (list "/")). Gateway API
 backendRefs take the Service port number. */}}

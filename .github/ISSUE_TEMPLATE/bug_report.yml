@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems do not belong here**; see SECURITY.md.
+        Before posting logs or manifests, check that they contain no passwords, tokens or keys.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Steps, the template or lease involved, and whether it reproduces on kind (`make kind-deploy`).
+  - type: textarea
+    id: objects
+    attributes:
+      label: Objects and logs
+      description: |
+        `kubectl -n <game namespace> get stpl,gb,sl,ssa -o wide`, `kubectl describe` of the affected
+        object (conditions, events), and controller/api log lines around the time.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Spawnpoint version
+      placeholder: v0.1.0-rc.12 or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Kubernetes distribution and version, Agones version, CSI driver, LoadBalancer implementation, OIDC provider.
+      placeholder: |
+        Kubernetes: 1.35 (distribution)
+        Agones: 1.61.0
+        CSI: ceph-csi-rbd 3.17
+        LoadBalancer: MetalLB 0.16 (L2)

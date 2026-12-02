@@ -1,0 +1,167 @@
+# Publishes the container image and the Helm chart to GHCR.
+#
+#   push to main      ghcr.io/konventix/spawnpoint:edge and :sha-<short>
+#   tag vX.Y.Z[-pre]  ghcr.io/konventix/spawnpoint:X.Y.Z[-pre] (and :latest for final releases), then the
+#                     chart oci://ghcr.io/konventix/charts/spawnpoint:X.Y.Z[-pre] whose image reference
+#                     is the digest of that image
+#   workflow_dispatch builds the selected ref; it pushes only from main or a v* tag
+#
+# One image serves every role (controller, api, ui, version watcher, pod helpers), see Dockerfile. It is
+# built for linux/amd64 only: CS2 itself needs an x86-64 CPU with AVX, so an arm64 image would have no
+# game server to run next to. Image first, chart second: a chart a GitOps controller can see always has
+# its image. The canonical GitLab pipeline (.gitlab-ci.yml) publishes to a private registry in parallel.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+# No default token rights; every job lists what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/konventix/spawnpoint
+  CHART_REGISTRY: ghcr.io
+  CHART_REPOSITORY: oci://ghcr.io/konventix/charts
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # push the image
+      id-token: write # sign the provenance attestation (Sigstore)
+      attestations: write # store the provenance attestation
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      push: ${{ steps.mode.outputs.push }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide whether to push
+        id: mode
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" = "refs/heads/main" ] || [[ "$REF" == refs/tags/v* ]]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$REF is neither main nor a v* tag: the image is built but not pushed"
+          fi
+
+      - name: Tag must be a semantic version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          [[ "$TAG" =~ $semver ]] || { echo "::error::tag $TAG is not vMAJOR.MINOR.PATCH[-prerelease]"; exit 1; }
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: steps.mode.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags and OCI labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=edge,branch=main
+            type=sha,format=short,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+          labels: |
+            org.opencontainers.image.title=spawnpoint
+            org.opencontainers.image.description=Spawnpoint leases CS2 game servers on Agones
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: ${{ steps.mode.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # GitHub artifact attestation below instead of BuildKit's attestation manifests, which show
+          # up as an "unknown/unknown" platform in the package view.
+          provenance: false
+          sbom: false
+
+      # Artifact attestations need a public repository (or an Enterprise plan): skipped while private.
+      - name: Attest build provenance
+        if: steps.mode.outputs.push == 'true' && !github.event.repository.private
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  chart:
+    # Only for release tags (a workflow_dispatch run on a tag counts): main publishes the image only.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # push the chart
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+
+      - name: Package the chart for this release
+        id: package
+        env:
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -eu
+          VERSION="${TAG#v}"
+          echo "$DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$'
+          # The image reference of the packaged chart is IMAGE:VERSION@DIGEST (the tag is appVersion,
+          # image.tag stays empty), the same digest the image job just pushed.
+          sed -i "s#^  repository: .*#  repository: $IMAGE#" charts/spawnpoint/values.yaml
+          sed -i "s/^  digest: \"\"$/  digest: \"$DIGEST\"/" charts/spawnpoint/values.yaml
+          grep -q "^  repository: $IMAGE$" charts/spawnpoint/values.yaml
+          grep -q "^  digest: \"$DIGEST\"$" charts/spawnpoint/values.yaml
+          helm lint --strict charts/spawnpoint -f charts/spawnpoint/ci/prod-values.yaml
+          helm package charts/spawnpoint --version "$VERSION" --app-version "$VERSION" -d dist
+          helm show values "dist/spawnpoint-$VERSION.tgz" | grep -q "digest: \"$DIGEST\""
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Push the chart to GHCR
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "$GHCR_TOKEN" | helm registry login "$CHART_REGISTRY" -u "$GHCR_USER" --password-stdin
+          helm push "dist/spawnpoint-$VERSION.tgz" "$CHART_REPOSITORY"
+          helm registry logout "$CHART_REGISTRY"

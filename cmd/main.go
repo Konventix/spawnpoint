@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package main
@@ -51,16 +41,16 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/api"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/controller"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/notify"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/sidecar"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/steam"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/tokenclaim"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/ui"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/api"
+	"github.com/konventix/spawnpoint/internal/controller"
+	"github.com/konventix/spawnpoint/internal/notify"
+	"github.com/konventix/spawnpoint/internal/sidecar"
+	"github.com/konventix/spawnpoint/internal/steam"
+	"github.com/konventix/spawnpoint/internal/tokenclaim"
+	"github.com/konventix/spawnpoint/internal/ui"
+	"github.com/konventix/spawnpoint/internal/verifier"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -239,9 +229,9 @@ func main() {
 	flag.StringVar(&apiOpts.BindAddress, "api-bind-address", ":8080",
 		"API: listen address of the REST API, /healthz, /readyz and /metrics.")
 	flag.StringVar(&apiOpts.IssuerURL, "oidc-issuer-url", "",
-		"API: OIDC issuer (Authentik application) whose discovery document and JWKS validate bearer tokens.")
+		"API: OIDC issuer (application of your OIDC provider) whose discovery document and JWKS validate bearer tokens.")
 	flag.StringVar(&apiOpts.Audience, "oidc-audience", "",
-		"API: value the aud claim of a token must contain (client id of the Authentik provider for Spawnpoint).")
+		"API: value the aud claim of a token must contain (client id of the OIDC provider application for Spawnpoint).")
 	flag.IntVar(&apiOpts.MaxEventStreams, "api-max-event-streams", api.DefaultMaxStreams,
 		"API: maximum number of open SSE streams (GET /v1/events) of this replica; more are answered 503 with Retry-After.")
 	flag.StringVar(&apiOpts.InternalBindAddress, "internal-bind-address", ":8082",

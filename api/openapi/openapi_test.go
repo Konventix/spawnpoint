@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package openapi
@@ -99,20 +89,20 @@ func TestWebhookReferencesEventSchema(t *testing.T) {
 }
 
 // TestSecurity checks that every operation of the public API states its authorization explicitly:
-// the health probes are public, everything else requires exactly one scope of the Authentik
+// the health probes are public, everything else requires exactly one scope of the OIDC provider
 // OAuth2 scheme. There is no global default, so a new operation without security fails here.
 func TestSecurity(t *testing.T) {
 	doc := load(t, Spawnpoint)
 	if len(doc.Security) != 0 {
 		t.Errorf("global security must be empty, every operation declares its own")
 	}
-	scheme := doc.Components.SecuritySchemes["authentik"]
+	scheme := doc.Components.SecuritySchemes["oidc"]
 	if scheme == nil || scheme.Value.Type != "oauth2" || scheme.Value.Flows == nil ||
 		scheme.Value.Flows.ClientCredentials == nil {
-		t.Fatal("components.securitySchemes.authentik must be an oauth2 clientCredentials scheme")
+		t.Fatal("components.securitySchemes.oidc must be an oauth2 clientCredentials scheme")
 	}
 	if len(doc.Components.SecuritySchemes) != 1 {
-		t.Errorf("only the authentik security scheme is expected, got %d", len(doc.Components.SecuritySchemes))
+		t.Errorf("only the oidc security scheme is expected, got %d", len(doc.Components.SecuritySchemes))
 	}
 	scopes := scheme.Value.Flows.ClientCredentials.Scopes
 	public := map[string]bool{"getHealthz": true, "getReadyz": true}
@@ -130,12 +120,12 @@ func TestSecurity(t *testing.T) {
 				}
 				continue
 			}
-			if len(reqs) != 1 || len(reqs[0]) != 1 || len(reqs[0]["authentik"]) != 1 {
-				t.Errorf("%s: want exactly one authentik scope, got %v", name, reqs)
+			if len(reqs) != 1 || len(reqs[0]) != 1 || len(reqs[0]["oidc"]) != 1 {
+				t.Errorf("%s: want exactly one oidc scope, got %v", name, reqs)
 				continue
 			}
-			if scope := reqs[0]["authentik"][0]; scopes[scope] == "" {
-				t.Errorf("%s: scope %q is not defined in the authentik scheme", name, scope)
+			if scope := reqs[0]["oidc"][0]; scopes[scope] == "" {
+				t.Errorf("%s: scope %q is not defined in the oidc scheme", name, scope)
 			}
 			if op.Responses.Value("403") == nil {
 				t.Errorf("%s: secured operation must document 403 (insufficient-scope)", name)

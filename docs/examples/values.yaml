@@ -1,0 +1,63 @@
+# Example values for charts/spawnpoint on your own cluster (docs/installation.md).
+# Every value not set here keeps the chart default (charts/spawnpoint/values.yaml).
+# Maps are merged with the defaults. Class names, hosts and address ranges below are examples.
+
+gameNamespace: cs2
+
+# image.repository defaults to ghcr.io/konventix/spawnpoint and image.tag to the chart's appVersion.
+# For a private mirror, set image.repository and, if it needs credentials:
+# imagePullSecrets:
+#   - name: spawnpoint-pull      # must exist in BOTH namespaces
+
+controller:
+  goldenPVC:
+    create: true                 # cs2-golden in the game namespace, kept on uninstall
+    storageClass: block-retain   # required; reclaimPolicy Retain
+    size: 200Gi
+  volumeSnapshotClass: block-snap   # required: the snapshot class of the same CSI driver
+  verifyStorageClass: block         # required
+  fleetStorageClass: block          # required
+  metallbAddressPool: gameserver
+  fleetMaxReplicas: 20           # <= address pool size and node capacity
+  steam:
+    optional: false              # Secret spawnpoint-steam must exist (LAN mode: see below)
+  webhook:
+    url: https://tournament.example.org/hooks/spawnpoint   # "" disables webhooks
+
+api:
+  oidc:
+    issuerURL: https://idp.example.org/application/o/spawnpoint/
+    audience: spawnpoint
+  ingress:
+    enabled: true
+    className: nginx
+    host: spawnpoint.example.org
+    tlsSecretName: spawnpoint-api-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24   # allow-list of the API clients
+
+ui:
+  enabled: true
+  timeZone: UTC
+  addressPoolSize: 41            # size of the address pool, for the status page
+  ingress:
+    enabled: true
+    className: nginx
+    host: spawnpoint-status.internal.example.org
+    tlsSecretName: spawnpoint-ui-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24   # the page has no login
+
+networkPolicy:
+  apiFromNamespaces: [tournament]        # namespaces of in-cluster API clients
+  metricsFromNamespaces: [monitoring]
+  internalIngressFrom:                   # pods of your ingress controller
+    - namespace: ingress-nginx
+      podLabels:
+        app.kubernetes.io/name: ingress-nginx
+        app.kubernetes.io/component: controller
+
+monitoring:
+  enabled: false

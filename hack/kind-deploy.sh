@@ -238,7 +238,7 @@ k apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: ${GOLDEN}}
-spec: {accessModes: [ReadWriteOnce], storageClassName: ceph-rbd-retain, resources: {requests: {storage: 1Gi}}}
+spec: {accessModes: [ReadWriteOnce], storageClassName: block-retain, resources: {requests: {storage: 1Gi}}}
 EOF
 
 echo "--- helm upgrade --install $RELEASE into $RNS, gameNamespace $NS (values-dev.yaml + hack/kind-deploy-values.yaml)"

@@ -1,6 +1,6 @@
 # VolumeSnapshot CRDs (snapshot.storage.k8s.io/v1), copied unchanged from the Go module
 # github.com/kubernetes-csi/external-snapshotter/client/v8@v8.6.0, directory config/crd/
-# (same version as go.mod and as hack/kind-up.sh installs; the RKE2 cluster runs snapshot-controller v8.5).
+# (same version as go.mod and as hack/kind-up.sh installs; the reference cluster runs snapshot-controller v8.5).
 # Used by the envtest suite in internal/controller. Not part of the Spawnpoint deployment: the cluster
 # provides these CRDs. Refresh after bumping the module:
 #   cp "$(go list -m -f '{{.Dir}}' github.com/kubernetes-csi/external-snapshotter/client/v8)"/config/crd/snapshot.storage.k8s.io_volumesnapshot*.yaml .

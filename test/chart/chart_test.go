@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 // Package chart checks the rendered Helm chart (charts/spawnpoint) against the generated manifests:
@@ -475,7 +465,7 @@ func TestWorkloads(t *testing.T) {
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-api"), &api)
 
 			image := controller.Spec.Template.Spec.Containers[0].Image
-			if strings.HasSuffix(image, ":latest") || !strings.HasPrefix(image, "registry.sxcs.de/spawnpoint/spawnpoint:") {
+			if strings.HasSuffix(image, ":latest") || !strings.HasPrefix(image, "ghcr.io/konventix/spawnpoint:") {
 				t.Errorf("controller image %q", image)
 			}
 			if got := env(controller.Spec.Template.Spec.Containers[0], "SPAWNPOINT_IMAGE"); got != image {

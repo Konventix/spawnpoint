@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package chart
@@ -52,7 +42,7 @@ type gwRoute struct {
 	}
 }
 
-// api.gateway / ui.gateway (the SXCS platform's ADR-0038): the Gateway API successor of the internal
+// api.gateway / ui.gateway: the Gateway API successor of the internal
 // Ingress. Per component one Gateway of class internal (HTTP listener on 8000, HTTPS on 8443 with
 // the TLS secret, cert-manager issuer annotation) and one HTTPRoute with the Ingress's paths: the
 // api only /v1, the ui everything, to the Service port number. The api NetworkPolicy keeps
@@ -62,8 +52,8 @@ func TestInternalGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name, host, secret, service, path string
 	}{
-		{"spawnpoint-api", "spawnpoint-api.cloud.sxcs.de", "spawnpoint-api-gw-tls", "spawnpoint-api", "/v1"},
-		{"spawnpoint-ui", "spawnpoint.cloud.sxcs.de", "spawnpoint-ui-gw-tls", "spawnpoint-ui", "/"},
+		{"spawnpoint-api", "spawnpoint-api.example.org", "spawnpoint-api-gw-tls", "spawnpoint-api", "/v1"},
+		{"spawnpoint-ui", "spawnpoint.example.org", "spawnpoint-ui-gw-tls", "spawnpoint-ui", "/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, ok := find(t, objs, "Ingress", tc.name); ok {
@@ -72,7 +62,7 @@ func TestInternalGateway(t *testing.T) {
 			var gw gwGateway
 			into(t, mustFind(t, objs, "Gateway", tc.name), &gw)
 			issuer := gw.Metadata.Annotations["cert-manager.io/cluster-issuer"]
-			if gw.Spec.GatewayClassName != "internal" || issuer != "letsencrypt-prod" {
+			if gw.Spec.GatewayClassName != "internal" || issuer != "letsencrypt" {
 				t.Errorf("Gateway %s class %q annotations %v", tc.name, gw.Spec.GatewayClassName, gw.Metadata.Annotations)
 			}
 			if len(gw.Spec.Listeners) != 2 {

@@ -1,6 +1,6 @@
 # Render fixture for CI (make chart-test): production-like values (release namespace spawnpoint, game
-# namespace cs2) with every optional part switched on. Not a deployment file; the HelmOp in
-# fleet-workloads carries the real values.
+# namespace cs2) with every optional part switched on. Not a deployment file; docs/examples/values.yaml
+# is the example to start from. All hosts and ranges are documentation examples.
 gameNamespace: cs2
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -9,21 +9,35 @@ imagePullSecrets:
 controller:
   goldenPVC:
     create: true
+    storageClass: block-retain
+  volumeSnapshotClass: block-snap
+  verifyStorageClass: block
+  fleetStorageClass: block
   webhook:
     url: http://konventix.konventix.svc.cluster.local/webhooks/spawnpoint
 api:
   oidc:
-    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    issuerURL: https://idp.example.org/application/o/spawnpoint/
     audience: spawnpoint
   internal:
     enabled: true
   ingress:
     enabled: true
-    host: spawnpoint-api.cloud.sxcs.de
+    host: spawnpoint-api.example.org
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
 ui:
   enabled: true
   addressPoolSize: 41
   ingress:
-    host: spawnpoint.cloud.sxcs.de
+    enabled: true
+    host: spawnpoint.example.org
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
+networkPolicy:
+  apiFromNamespaces: [konventix]
+  metricsFromNamespaces: [victoria-metrics]
 monitoring:
   enabled: true

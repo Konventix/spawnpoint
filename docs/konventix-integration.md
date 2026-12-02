@@ -1,5 +1,10 @@
 # Konventix integration guide
 
+> **The client guide.** Written for the Konventix `SpawnpointDriver`, but nothing in the API is
+> specific to Konventix: any client that acquires, renews and releases leases follows the same flow.
+> Other clients can skip the Konventix-only parts (GameOps, the TMT2 `MatchHandler` in section 4.6);
+> label keys like `konventix.match-id` are just examples of client labels.
+
 For the Konventix developer who implements `SpawnpointDriver` (the `ServerProvider` of the GameOps
 module) and the TMT2 `MatchHandler`. It covers what you need to talk to Spawnpoint; TMT2's own API
 is documented separately.
@@ -38,9 +43,7 @@ It maps onto `ServerProvider` like this:
 | `release(lease)` | `DELETE /v1/leases/{id}` |
 
 **Status.** The contract is versioned and stable enough to build against; the server is
-implemented (REST API, leases, webhooks, token pool) and is being rolled out to the development
-environment (game servers in `cs2-dev`, running since 2026-10-05; Spawnpoint itself moves to its
-own namespace `spawnpoint-dev`, the base URL stays). Pin the git tag `api-v0.2.3` of this repository
+implemented (REST API, leases, webhooks, token pool). Pin the git tag `api-v0.2.3` of this repository
 for the contract (no breaking change since 0.2.0: 0.2.1 bounds the webhook retries, section 6; 0.2.2
 lists the ingress base URLs, section 3; 0.2.3 adds `413 payload-too-large` for request bodies above
 64 KiB and documents short list pages, unpromotable builds and the end of SSE streams) and develop
@@ -80,30 +83,31 @@ what changed.
 
 ## 3. Authentication
 
-Authentik is the only token issuer. Konventix uses the OIDC **client-credentials** flow against
-Authentik's token endpoint and sends the access token as `Authorization: Bearer <token>` on every
-`/v1` call. Spawnpoint validates the token locally (signature via Authentik's JWKS, `iss`, `aud`,
-`exp`); Authentik never calls Spawnpoint, and Spawnpoint never calls Konventix for auth.
+One OIDC provider is the only token issuer (the examples use Authentik). Konventix uses the OIDC
+**client-credentials** flow against the provider's token endpoint and sends the access token as
+`Authorization: Bearer <token>` on every `/v1` call. Spawnpoint validates the token locally
+(signature via the provider's JWKS, `iss`, `aud`, `exp`); the provider never calls Spawnpoint, and
+Spawnpoint never calls Konventix for auth.
 
 ```http
-POST https://idp.sxcs.de/application/o/token/
+POST https://idp.example.org/application/o/token/
 Content-Type: application/x-www-form-urlencoded
 
-grant_type=client_credentials&client_id=uGq5BGQNR6DRejYJo92Sxoz1zeEjW13rA2aqeSML
+grant_type=client_credentials&client_id=<client id>
 &username=spawnpoint-konventix&password=<app password token>
 &scope=spawnpoint:leases spawnpoint:credentials
 ```
 
-Authentik setup (done, 2026-10-05):
+Provider setup (example values):
 
 | | |
 |---|---|
-| Token endpoint | `https://idp.sxcs.de/application/o/token/` |
-| Issuer (`iss`) | `https://idp.sxcs.de/application/o/spawnpoint/` |
-| Client id = audience (`aud`) | `uGq5BGQNR6DRejYJo92Sxoz1zeEjW13rA2aqeSML` (not secret) |
+| Token endpoint | `https://idp.example.org/application/o/token/` |
+| Issuer (`iss`) | `https://idp.example.org/application/o/spawnpoint/` |
+| Client id = audience (`aud`) | `<client id>` (not secret) |
 | Credential | Authentik service account `spawnpoint-konventix` and its app password token (Authentik ties client credentials to a service account: send `username` + `password` as above) |
 | Signing | RS256 |
-| Credentials in OpenBAO | `kv/rke2/prod/workloads/konventix/spawnpoint`, fields `client_id`, `username`, `password` — readable by Konventix's ESO identity (`workloads/konventix/*`) |
+| Credentials | in your secret store, fields `client_id`, `username`, `password`, readable by the client's identity only |
 
 - Scopes Konventix needs: `spawnpoint:leases` (templates, capacity, builds, all lease operations,
   SSE) and `spawnpoint:credentials` (`GET /v1/leases/{id}/credentials`). Not `spawnpoint:builds`
@@ -115,15 +119,15 @@ Authentik setup (done, 2026-10-05):
   `WWW-Authenticate` header. That is a configuration problem, do not retry.
 
 **Base URL** (make it configurable). Konventix reaches Spawnpoint through the internal ingress
-(`nginx` on 10.97.142.200, only 10.0.0.0/8 allowed), with TLS:
+(`nginx`, source-restricted to the client's network), with TLS:
 
 | Instance | Base URL |
 |---|---|
-| Production (Spawnpoint in `spawnpoint`, game servers in `cs2`, the LAN) | `https://spawnpoint-api.cloud.sxcs.de` |
-| Development (`spawnpoint-dev`, game servers in `cs2-dev`) | `https://spawnpoint-api-dev.cloud.sxcs.de` |
+| Production (Spawnpoint in `spawnpoint`, game servers in `cs2`) | `https://spawnpoint-api.example.org` |
+| Development (`spawnpoint-dev`, game servers in `cs2-dev`) | `https://spawnpoint-api-dev.example.org` |
 | Local mock (Prism) | `http://localhost:4010` |
 
-Only `/v1/...` is routed through the ingress; authentication is unchanged (Authentik bearer token on
+Only `/v1/...` is routed through the ingress; authentication is unchanged (OIDC bearer token on
 every call). The in-cluster Service (`http://spawnpoint-api.<release namespace>.svc.cluster.local`) is not
 for Konventix.
 
@@ -199,7 +203,7 @@ free stream slot).
   "template": "cs2-competitive",
   "phase": "Ready",
   "build": "cs2-12345678",
-  "endpoint": { "host": "10.99.142.111", "port": 27015, "tvPort": 27020 },
+  "endpoint": { "host": "192.0.2.111", "port": 27015, "tvPort": 27020 },
   "labels": { "konventix.match-id": "4711" },
   "ttlSeconds": 7200,
   "createdAt": "2026-10-04T17:59:58Z",
@@ -219,7 +223,7 @@ GET /v1/leases/lease-d74377905d39a64b/credentials
 HTTP/1.1 200 OK
 Cache-Control: no-store
 
-{ "rconPassword": "c2VjcmV0LXJjb24tcGFzc3dvcmQ", "serverPassword": "sxlan-4711" }
+{ "rconPassword": "c2VjcmV0LXJjb24tcGFzc3dvcmQ", "serverPassword": "lan-4711" }
 ```
 
 - Only in phase `Ready`, otherwise `409 lease-not-ready`.
@@ -238,7 +242,7 @@ Map the lease onto the TMT2 match:
 | `gameServer.rconPassword` | `rconPassword` |
 
 - Players and TMT2 use the same address: a per-server LAN IP with game port 27015 (players
-  `connect 10.99.142.111:27015`, plus `password <serverPassword>` if set). CSTV is on `tvPort`
+  `connect 192.0.2.111:27015`, plus `password <serverPassword>` if set). CSTV is on `tvPort`
   27020.
 - TMT2's log address is already configured per instance (`http://tmt2.tmt2.svc.cluster.local:8080`, dev `tmt2.tmt2-dev`),
   you do not need to set it per match. TMT2 registers it on the server itself via RCON.
@@ -266,17 +270,16 @@ DELETE /v1/leases/lease-d74377905d39a64b
 TMT2's own contract is its `backend/swagger.json` (you get it separately); these are the points
 where it meets Spawnpoint. Field names below are from `IMatchCreateDto`.
 
-**Where TMT2 runs.** Two instances from `kubernetes/fleet-workloads` (Rancher project TMT2):
+**Where TMT2 runs.** Two example instances:
 
-| Instance | Namespace | In-cluster | Ingress (10/8 only) |
+| Instance | Namespace | In-cluster | Ingress (internal only) |
 |---|---|---|---|
-| Production | `tmt2` | `http://tmt2.tmt2.svc.cluster.local:8080` | `https://tmt.cloud.sxcs.de` |
-| Development (pairs with Spawnpoint dev) | `tmt2-dev` | `http://tmt2.tmt2-dev.svc.cluster.local:8080` | `https://tmt-dev.cloud.sxcs.de` |
+| Production | `tmt2` | `http://tmt2.tmt2.svc.cluster.local:8080` | `https://tmt.example.org` |
+| Development (pairs with Spawnpoint dev) | `tmt2-dev` | `http://tmt2.tmt2-dev.svc.cluster.local:8080` | `https://tmt-dev.example.org` |
 
 Auth is a TMT2 access token as `Authorization: Bearer` (TMT2 keeps its tokens in
-`storage/access_tokens.json` on its volume). Konventix gets a dedicated token per instance in
-OpenBAO: `kv/rke2/prod/workloads/konventix/tmt2` and `.../konventix/tmt2-dev`, field `token`
-(created by the operator, readable by Konventix's ESO identity).
+`storage/access_tokens.json` on its volume). Konventix gets a dedicated token per instance from
+your secret store (field `token`, created by the operator, readable by Konventix's identity only).
 
 **Creating the match** (`POST /api/matches`):
 
@@ -366,8 +369,7 @@ Receiving:
 1. Verify the signature over the **raw** body before parsing: `sha256=` + lowercase hex
    HMAC-SHA256 with the shared secret, compared in constant time
    (`hash_equals('sha256='.hash_hmac('sha256', $raw, $secret), $header)`). The secret lives in
-   OpenBAO at `kv/rke2/prod/workloads/spawnpoint/webhook`, field `hmac` (readable by Konventix's
-   ESO identity; Spawnpoint reads the same path). Invalid signature: `401`, do not process.
+   your secret store (field `hmac`; Konventix and Spawnpoint read the same value). Invalid signature: `401`, do not process.
 2. Deduplicate by `X-Spawnpoint-Event-Id` (same as `id` in the body), e.g. a unique index on a
    processed-events table. Duplicates still get `2xx`.
 3. Respond `2xx` fast (well under the 10 s timeout) and process asynchronously (queue a job).
@@ -472,7 +474,7 @@ after a Valve update, that is the likely cause.
 
 ## 11. To agree with the Spawnpoint side
 
-Settled (2026-10-05): Authentik client and scopes (section 3), OpenBAO path of the HMAC secret
+Settled in the reference deployment: OIDC client and scopes (section 3), the shared HMAC secret
 (section 6), base URLs (section 3).
 
 Still open:

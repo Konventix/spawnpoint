@@ -71,7 +71,7 @@ chart-sync: ## Copy the generated CRDs and RBAC rules into the Helm chart (part 
 	cp config/rbac/aggregate/view/role.yaml $(CHART_DIR)/files/rbac/aggregate-view-role.yaml
 	cp config/rbac/aggregate/edit/role.yaml $(CHART_DIR)/files/rbac/aggregate-edit-role.yaml
 
-# Kubernetes version of the RKE2 cluster, for kubeconform's schemas.
+# Kubernetes version of the reference cluster, for kubeconform's schemas.
 CHART_KUBE_VERSION ?= 1.35.0
 CHART_RENDER_DIR ?= $(LOCALBIN)/chart-render
 .PHONY: chart-test
@@ -130,7 +130,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 
 # E2E and local development run only against a kind cluster (spec §16 rule 11). It has its own
 # kubeconfig in bin/, so these targets can never reach a real cluster through ~/.kube.
-# hack/kind-up.sh installs Agones, snapshot support and storage classes named like the RKE2 cluster.
+# hack/kind-up.sh installs Agones, snapshot support and storage classes named like the reference cluster.
 # kubectl kuberc is disabled by default for test isolation; enable with:
 # - KUBECTL_KUBERC=true
 # CertManager is installed by default; skip with:
@@ -295,7 +295,7 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
   printf '%s\n' "$$v")
 
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries.
-# Pinned to the RKE2 cluster's minor version (1.35.7) instead of the k8s.io/api version from go.mod.
+# Pinned to the reference cluster minor version (1.35.7) instead of the k8s.io/api version from go.mod.
 ENVTEST_K8S_VERSION ?= 1.35
 
 GOLANGCI_LINT_VERSION ?= v2.13.1

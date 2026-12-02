@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package controller
@@ -26,14 +16,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// Defaults for BuildConfig, matching the RKE2 cluster (spec §6.3, §8).
+// Defaults for BuildConfig, matching the reference deployment (spec §6.3, §8).
 const (
 	// DefaultNamespace is the game namespace (spec §5): the CRs and everything the controller
 	// manages. Spawnpoint itself runs in its own release namespace (spec §3).
 	DefaultNamespace           = "cs2"
 	DefaultGoldenPVC           = "cs2-golden"
-	DefaultVolumeSnapshotClass = "csi-rbd-snap"
-	// DefaultSteamCMDImage is joedwards32/cs2 pinned by digest (the digest the prototype fleet runs,
+	DefaultVolumeSnapshotClass = "block-snap"
+	// DefaultSteamCMDImage is joedwards32/cs2 pinned by digest (the digest the reference deployment runs,
 	// still the "latest" tag on Docker Hub as of 2026-10-05). It ships steamcmd and runs as uid 1000.
 	DefaultSteamCMDImage = "docker.io/joedwards32/cs2@sha256:f7f567ef5f5e1e6ca2f43b3239b01b917442ea08f4a7ea62f6a1cf4e5cec0cd6"
 	// DefaultBuildTolerations is empty: the build Job must not land on the tainted game server node
@@ -53,7 +43,7 @@ const (
 	// Job uses. The embedded entry.sh must match it.
 	DefaultCS2Image = DefaultSteamCMDImage
 	// DefaultVerifyStorageClass is the StorageClass of the test pod's clone of the snapshot.
-	DefaultVerifyStorageClass = "ceph-rbd"
+	DefaultVerifyStorageClass = "block"
 	DefaultVerifyTimeout      = 15 * time.Minute
 	DefaultVerifyCPU          = "2"
 	DefaultVerifyMemory       = "4Gi"

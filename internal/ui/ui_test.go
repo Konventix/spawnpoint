@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package ui
@@ -43,8 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/versionwatch"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/versionwatch"
 )
 
 // Values that must never appear on a page: the RCON password annotation of a GameServer, the
@@ -202,9 +192,9 @@ func seedIn(t *testing.T, ns, rel string, now time.Time) {
 		}}},
 	})
 
-	gameServer(t, ns, "cs2-competitive-abcde-11111", tpl.Name, "cs2-100", agonesv1.GameServerStateReady, nil, "10.99.142.111")
+	gameServer(t, ns, "cs2-competitive-abcde-11111", tpl.Name, "cs2-100", agonesv1.GameServerStateReady, nil, "192.0.2.111")
 	gameServer(t, ns, "cs2-competitive-abcde-22222", tpl.Name, "cs2-100", agonesv1.GameServerStateAllocated,
-		map[string]string{spawnpointv1alpha1.LabelLease: "lease-aaaaaaaaaaaaaaaa", "konventix.match-id": "4711"}, "10.99.142.112")
+		map[string]string{spawnpointv1alpha1.LabelLease: "lease-aaaaaaaaaaaaaaaa", "konventix.match-id": "4711"}, "192.0.2.112")
 	gameServer(t, ns, "cs2-competitive-abcde-33333", tpl.Name, "cs2-100", agonesv1.GameServerStateScheduled, nil, "")
 
 	ready := &spawnpointv1alpha1.ServerLease{
@@ -215,7 +205,7 @@ func seedIn(t *testing.T, ns, rel string, now time.Time) {
 	create(t, ready)
 	ready.Status = spawnpointv1alpha1.ServerLeaseStatus{
 		Phase: spawnpointv1alpha1.LeasePhaseReady, GameServerName: "cs2-competitive-abcde-22222", Build: "cs2-100",
-		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.112", Port: 27015, TVPort: 27020},
+		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.112", Port: 27015, TVPort: 27020},
 		CredentialsRef: "lease-aaaaaaaaaaaaaaaa-credentials", AllocatedAt: mt(now.Add(-10 * time.Minute)),
 		ExpiresAt: mt(now.Add(110 * time.Minute)), NotifiedPhase: spawnpointv1alpha1.LeasePhaseReady,
 	}
@@ -254,7 +244,7 @@ func seedIn(t *testing.T, ns, rel string, now time.Time) {
 			Data: map[string][]byte{"token": []byte(gsltToken)}})
 	}
 
-	for i, ip := range []string{"10.99.142.111", "10.99.142.112", ""} {
+	for i, ip := range []string{"192.0.2.111", "192.0.2.112", ""} {
 		svc := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("gs-svc-%d", i), Namespace: ns,
 				Labels: map[string]string{labelComponent: ServiceComponent}},
@@ -371,9 +361,9 @@ func TestPages(t *testing.T) {
 			`<p class="alert warn" role="alert" data-banner>Steam version: cs2-competitive serves cs2-100 (Steam requires version ` +
 				`1.40.200, this build reports 1.40.100): clients with the current version cannot join</p>`,
 			`<span class="tag warn" title="Steam requires version 1.40.200, this build reports 1.40.100">outdated</span>`}},
-		{"/servers", []string{"cs2-competitive-abcde-22222", "10.99.142.112:27015", "konventix.match-id=4711",
+		{"/servers", []string{"cs2-competitive-abcde-22222", "192.0.2.112:27015", "konventix.match-id=4711",
 			"lease-aaaaaaaaaaaaaaaa", "node-gs-1", "waiting for IP", "Allocated"}},
-		{"/leases", []string{"lease-aaaaaaaaaaaaaaaa", "lease-bbbbbbbbbbbbbbbb", "10.99.142.112:27015", "TV 10.99.142.112:27020",
+		{"/leases", []string{"lease-aaaaaaaaaaaaaaaa", "lease-bbbbbbbbbbbbbbbb", "192.0.2.112:27015", "TV 192.0.2.112:27020",
 			"konventix.match-id=4711", "Expired", `class="rel countdown"`, "in 1h 50m"}},
 		{"/builds", []string{"cs2-300", "Downloading", "1.40.200", "active in cs2-competitive", "drift", "7m 00s"}},
 		{"/steam", []string{"gslt-730-0001", "gslt-730-0002", "Assigned", "cs2-competitive-abcde-22222"}},

@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package controller
@@ -35,7 +25,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
 const (
@@ -135,7 +125,7 @@ var _ = Describe("GameBuild Controller", func() {
 		snap := &snapshotv1.VolumeSnapshot{}
 		Expect(k8sClient.Get(ctx, key(ns, gb.Name), snap)).To(Succeed())
 		Expect(*snap.Spec.Source.PersistentVolumeClaimName).To(Equal(testGoldenPVC))
-		Expect(*snap.Spec.VolumeSnapshotClassName).To(Equal("csi-rbd-snap"))
+		Expect(*snap.Spec.VolumeSnapshotClassName).To(Equal("block-snap"))
 		Expect(snap.OwnerReferences).To(BeEmpty(), "snapshots outlive their GameBuild (spec §6.3)")
 		Expect(snap.Annotations).To(HaveKeyWithValue(AnnotationGameBuild, gb.Name))
 		Expect(drainEvents(recorder)).To(ContainElement(ContainSubstring(EventSnapshotCreated)))
@@ -334,7 +324,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 		Recorder:  recorder,
 		Config: BuildConfig{
 			GoldenPVC:           testGoldenPVC,
-			VolumeSnapshotClass: "csi-rbd-snap",
+			VolumeSnapshotClass: "block-snap",
 			SteamCMDImage:       testImage,
 			// The build Job has no placement (default); the test pod runs on the game server node.
 			BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),
@@ -346,7 +336,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 			SnapshotTimeout:    30 * time.Minute,
 			CS2Image:           testCS2Image,
 			SpawnpointImage:    testSpawnpointImage,
-			VerifyStorageClass: "ceph-rbd",
+			VerifyStorageClass: "block",
 			VerifyTimeout:      15 * time.Minute,
 			VerifyCPU:          resource.MustParse("2"),
 			VerifyMemory:       resource.MustParse("4Gi"),

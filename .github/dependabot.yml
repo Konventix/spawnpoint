@@ -1,0 +1,14 @@
+# Keeps the pinned GitHub Actions current. Go modules are bumped together with Kubernetes and
+# Agones on purpose (versions must match the cluster), so they are not updated here.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"

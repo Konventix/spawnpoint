@@ -140,7 +140,7 @@ type Capacity struct {
 
 // Credentials Secrets of a ready server. Only served by the audited credentials endpoint, never in leases, events or logs.
 //
-// Example: {"rconPassword":"c2VjcmV0LXJjb24tcGFzc3dvcmQ","serverPassword":"sxlan-4711"}
+// Example: {"rconPassword":"c2VjcmV0LXJjb24tcGFzc3dvcmQ","serverPassword":"lan-4711"}
 type Credentials struct {
 	// RconPassword RCON password (TCP, `port` of the endpoint).
 	RconPassword string `json:"rconPassword"`
@@ -153,7 +153,7 @@ type Credentials struct {
 type Endpoint struct {
 	// Host Player-facing IP address of the server (its LoadBalancer service IP).
 	//
-	// Example: 10.99.142.111
+	// Example: 192.0.2.111
 	Host string `json:"host"`
 
 	// Port Game port (UDP) and RCON port (TCP).
@@ -187,7 +187,7 @@ type Labels map[string]string
 // (and kept in `Released`/`Expired` for reference). Credentials are never part of a lease;
 // see `GET /v1/leases/{id}/credentials`.
 //
-// Example: {"allocatedAt":"2026-10-04T18:00:00Z","build":"cs2-12345678","createdAt":"2026-10-04T17:59:58Z","endpoint":{"host":"10.99.142.111","port":27015,"tvPort":27020},"expiresAt":"2026-10-04T20:00:00Z","id":"lease-d74377905d39a64b","labels":{"konventix.match-id":"4711"},"phase":"Ready","template":"cs2-competitive","ttlSeconds":7200}
+// Example: {"allocatedAt":"2026-10-04T18:00:00Z","build":"cs2-12345678","createdAt":"2026-10-04T17:59:58Z","endpoint":{"host":"192.0.2.111","port":27015,"tvPort":27020},"expiresAt":"2026-10-04T20:00:00Z","id":"lease-d74377905d39a64b","labels":{"konventix.match-id":"4711"},"phase":"Ready","template":"cs2-competitive","ttlSeconds":7200}
 type Lease struct {
 	// AllocatedAt Present once allocated.
 	AllocatedAt *time.Time `json:"allocatedAt,omitempty"`
@@ -240,7 +240,7 @@ type Lease struct {
 // Example: lease-d74377905d39a64b
 type LeaseId = string
 
-// LeaseList Example: {"items":[{"allocatedAt":"2026-10-04T18:00:00Z","build":"cs2-12345678","createdAt":"2026-10-04T17:59:58Z","endpoint":{"host":"10.99.142.111","port":27015,"tvPort":27020},"expiresAt":"2026-10-04T20:00:00Z","id":"lease-d74377905d39a64b","labels":{"konventix.match-id":"4711"},"phase":"Ready","template":"cs2-competitive","ttlSeconds":7200}]}
+// LeaseList Example: {"items":[{"allocatedAt":"2026-10-04T18:00:00Z","build":"cs2-12345678","createdAt":"2026-10-04T17:59:58Z","endpoint":{"host":"192.0.2.111","port":27015,"tvPort":27020},"expiresAt":"2026-10-04T20:00:00Z","id":"lease-d74377905d39a64b","labels":{"konventix.match-id":"4711"},"phase":"Ready","template":"cs2-competitive","ttlSeconds":7200}]}
 type LeaseList struct {
 	// Continue Opaque token for the next page. Absent on the last page.
 	Continue *string `json:"continue,omitempty"`

@@ -1,17 +1,7 @@
 /*
-Copyright 2026.
+Copyright 2026 Markus Kohn.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
 package sidecar
@@ -30,9 +20,9 @@ import (
 
 	sdkpb "agones.dev/agones/pkg/sdk"
 
-	spawnpointv1alpha1 "gitlab.sxcs.de/spawnpoint/spawnpoint/api/v1alpha1"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/rcon"
-	"gitlab.sxcs.de/spawnpoint/spawnpoint/internal/verifier"
+	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
+	"github.com/konventix/spawnpoint/internal/rcon"
+	"github.com/konventix/spawnpoint/internal/verifier"
 )
 
 // fakeSDK records what the sidecar does with the Agones SDK. The template controller's
@@ -237,10 +227,10 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 		t.Fatalf("public IP file written before the address was published: %v", err)
 	}
 
-	sdk.setAddress("10.99.142.111")
+	sdk.setAddress("192.0.2.111")
 	eventually(t, "the public IP file", func() bool {
 		b, err := os.ReadFile(o.PublicIPFile)
-		return err == nil && string(b) == "10.99.142.111"
+		return err == nil && string(b) == "192.0.2.111"
 	})
 	time.Sleep(100 * time.Millisecond)
 	if ready, _, _ := sdk.state(); ready != 0 {
@@ -273,7 +263,7 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 	}
 	assertNoPasswordAnnotation(t, sdk, password)
 	_, _, ann := sdk.state()
-	if got := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; got != "10.99.142.111:27015" {
+	if got := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; got != "192.0.2.111:27015" {
 		t.Errorf("public address annotation = %q", got)
 	}
 
@@ -290,7 +280,7 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 
 func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.112")
+	sdk.setAddress("192.0.2.112")
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +314,7 @@ func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 // still loads, without a version line. That must not mark the GameServer Ready.
 func TestRunNotReadyWhileLevelLoads(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.112")
+	sdk.setAddress("192.0.2.112")
 	loading := "Server:  Inactive\nClient:  Disconnected\n----- Status -----\nQueued   :  game\n@ Current  :  levelload\n"
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
@@ -346,7 +336,7 @@ func TestRunNotReadyWhileLevelLoads(t *testing.T) {
 
 func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.113")
+	sdk.setAddress("192.0.2.113")
 	o := testOptions(t, startServer(t, "other-password", statusHandler))
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
@@ -367,7 +357,7 @@ func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 // from becoming Ready; the health pings stop and the Fleet replaces it.
 func TestRunNotReadyWhenStoreRejects(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.115")
+	sdk.setAddress("192.0.2.115")
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
@@ -407,7 +397,7 @@ func TestRunIgnoresInvalidAddress(t *testing.T) {
 func TestRunFailsWhenReadyFails(t *testing.T) {
 	sdk := newFakeSDK()
 	sdk.readyErr = errors.New("sdk server gone")
-	sdk.setAddress("10.99.142.114")
+	sdk.setAddress("192.0.2.114")
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)

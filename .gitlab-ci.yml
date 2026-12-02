@@ -1,15 +1,15 @@
 # Pipeline: lint and test on every MR and on main; build the image on every MR (proves the
 # Dockerfile) and publish it from main as an immutable sha- tag. e2e on kind is manual for now.
 #
-# A release tag (vX.Y.Z or vX.Y.Z-rc.N) runs only the two release jobs (the konventix/konventix
-# pattern, docs/deployment.md): release:image names the sha- image main already built and
-# published as X.Y.Z (a registry operation, no rebuild), then release:chart packages the chart with
-# version and appVersion X.Y.Z and the image digest pinned and pushes it to
-# oci://registry.sxcs.de/spawnpoint/spawnpoint/charts/spawnpoint. Image first, chart second: a chart
-# the HelmOp can see always has its image.
+# A release tag (vX.Y.Z or vX.Y.Z-rc.N) runs only the two release jobs (docs/deployment.md):
+# release:image names the sha- image main already built and published as X.Y.Z (a registry
+# operation, no rebuild), then release:chart packages the chart with version and appVersion X.Y.Z,
+# the image repository set to this project's registry image and the digest pinned, and pushes it to
+# oci://$CI_REGISTRY_IMAGE/charts/spawnpoint. Image first, chart second: a chart a GitOps controller
+# can see always has its image. (The public images on GHCR are built by .github/workflows/release.yml.)
 #
-# All images are pinned to exact versions, like the other sxcs.de repos: a floating tag would let an
-# upstream release break the pipeline without a commit here. Upgrades are a deliberate MR.
+# All images are pinned to exact versions: a floating tag would let an upstream release break the
+# pipeline without a commit here. Upgrades are a deliberate MR.
 
 stages:
   - lint
@@ -70,7 +70,7 @@ default:
       - bin/
 
 # dind's TLS certificates are not shared with the job container on these runners, so the daemon is
-# reached without TLS over the job's private network (same setup as konventix/konventix).
+# reached without TLS over the job's private network.
 .dind:
   services:
     - name: $DIND_IMAGE
@@ -128,12 +128,12 @@ build:image:
         docker push "$CI_REGISTRY_IMAGE:$IMAGE_SHA_TAG"
       fi
 
-# kind inside the dind service of the VM runner (docs/ci.md): kind-up, kind-smoke, kind-deploy (the
+# kind inside the dind service of a VM runner (docs/ci.md): kind-up, kind-smoke, kind-deploy (the
 # Helm chart flow through the in-cluster Service), then the Go e2e
 # suite (builds the manager image, loads it into kind, deploys it, scrapes the metrics endpoint).
 # KIND_API_SERVER_HOST makes hack/kind-up.sh expose the API server on the dind service hostname.
-# About 21 minutes cold. Green on vm-gitlab-runner-3-alpha; the ct-* LXC runners are not used.
-# Manual: it is long and needs a VM runner; play it on MRs that touch controllers, chart or hack/kind-*.
+# About 21 minutes cold. Needs a VM runner (LXC runners cannot nest kind).
+# Manual: it is long; play it on MRs that touch controllers, chart or hack/kind-*.
 e2e:
   stage: e2e
   extends: [.go-cache, .dind]
@@ -189,7 +189,7 @@ e2e:
 # Naming an image that already exists is a registry operation: docker buildx imagetools talks to the
 # registry and docker login stores its credentials client-side, so no dind service. DOCKER_HOST is
 # emptied because some runners set tcp://docker:2375 in their environment; without a dind service
-# that name resolves to an address that never answers and docker login hangs (konventix .registry).
+# that name resolves to an address that never answers and docker login hangs.
 .registry:
   image: $DOCKER_IMAGE
   variables:
@@ -238,11 +238,14 @@ release:chart:
     - job: release:image
       artifacts: true
   script:
-    # Pin the image: the tag is appVersion (= VERSION, image.tag stays empty), the digest comes
-    # from release:image. The packaged chart renders repository:X.Y.Z@sha256:...
+    # Pin the image: the repository is this project's registry image (the chart default points at
+    # the public GHCR image), the tag is appVersion (= VERSION, image.tag stays empty), the digest
+    # comes from release:image. The packaged chart renders repository:X.Y.Z@sha256:...
     - |
       set -eu
       VERSION="${CI_COMMIT_TAG#v}"
+      sed -i "s#^  repository: .*#  repository: $CI_REGISTRY_IMAGE#" charts/spawnpoint/values.yaml
+      grep -q "^  repository: $CI_REGISTRY_IMAGE$" charts/spawnpoint/values.yaml
       sed -i "s/^  digest: \"\"$/  digest: \"$IMAGE_DIGEST\"/" charts/spawnpoint/values.yaml
       grep -q "^  digest: \"$IMAGE_DIGEST\"$" charts/spawnpoint/values.yaml
       helm lint --strict charts/spawnpoint -f charts/spawnpoint/ci/prod-values.yaml

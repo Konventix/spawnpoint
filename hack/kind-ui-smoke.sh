@@ -9,7 +9,7 @@
 #   - the summary sees the controller leader and the ready api; with LEASE the lease is on /leases,
 #   - no value of any Secret in either namespace (credentials, webhook HMAC secret, GSLTs) and no
 #     RCON password annotation appears on any page,
-#   - NetworkPolicy: a pod labelled like RKE2's ingress-nginx in kube-system reaches the page,
+#   - NetworkPolicy: a pod labelled like ingress-nginx in kube-system reaches the page,
 #     a pod in default does not (kindnet enforces policies),
 #   - no RBAC errors in the ui log.
 set -euo pipefail
@@ -137,8 +137,8 @@ probe() {
     2>/dev/null || true)"
   grep -q '^ok' <<<"$out"
 }
-probe kube-system "app.kubernetes.io/name=rke2-ingress-nginx,app.kubernetes.io/component=controller" 6 ||
-  fail "ui not reachable from a pod labelled like rke2-ingress-nginx in kube-system"
+probe kube-system "app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller" 6 ||
+  fail "ui not reachable from a pod labelled like ingress-nginx in kube-system"
 ! probe default "app=ui-probe" || fail "ui reachable from namespace default despite the NetworkPolicy"
 ! probe kube-system "app=ui-probe" || fail "ui reachable from an unlabelled pod in kube-system"
 

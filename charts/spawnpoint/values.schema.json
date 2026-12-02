@@ -126,9 +126,9 @@
             "size": {"type": "string"}
           }
         },
-        "volumeSnapshotClass": {"type": "string", "minLength": 1},
-        "verifyStorageClass": {"type": "string", "minLength": 1},
-        "fleetStorageClass": {"type": "string", "minLength": 1},
+        "volumeSnapshotClass": {"type": "string"},
+        "verifyStorageClass": {"type": "string"},
+        "fleetStorageClass": {"type": "string"},
         "fleetMaxReplicas": {"type": "integer", "minimum": 1},
         "metallbAddressPool": {"type": "string", "minLength": 1},
         "leaseRetention": {"$ref": "#/definitions/duration"},

@@ -3,7 +3,7 @@
 # Owned by Spawnpoint (spec §9): embedded into the controller, which keeps it in the ConfigMap
 # spawnpoint-cs2-entry and mounts it over /home/steam/entry.sh of the cs2 container. Keep it in
 # step with the pinned joedwards32/cs2 image (DefaultCS2Image) when that digest changes.
-# sxcs patches: CS2_SKIP_UPDATE (game files come from a snapshot clone), SPAWNPOINT_SHARED_DIR
+# Spawnpoint patch: CS2_SKIP_UPDATE (game files come from a snapshot clone), SPAWNPOINT_SHARED_DIR
 # (RCON password, GSLT and public IP from the shared dir of fleet pods), net_public_adr.
 
 # Debug
@@ -21,7 +21,7 @@ if [[ $DEBUG -eq 2 ]] || [[ $DEBUG -eq 3 ]]; then
     CS2_LOG_ITEMS=1
 fi
 
-## sxcs patch: Spawnpoint fleet pods (spec §9). The rcon-init container wrote the RCON password and
+## Spawnpoint patch: Spawnpoint fleet pods (spec §9). The rcon-init container wrote the RCON password and
 ## the sidecar writes the public IP of the GameServer's LoadBalancer Service into the shared dir.
 ## Read the password before server.cfg is rendered and wait for the IP so net_public_adr is right.
 if [[ -n "${SPAWNPOINT_SHARED_DIR}" ]]; then
@@ -58,7 +58,7 @@ else
     VALIDATE=""
 fi
 
-## sxcs patch: game files come from a Ceph snapshot clone, do not run steamcmd per pod.
+## Spawnpoint patch: game files come from a snapshot clone, do not run steamcmd per pod.
 if [[ "${CS2_SKIP_UPDATE:-0}" == "1" ]]; then
     echo "CS2_SKIP_UPDATE=1: skipping steamcmd app_update"
 else
@@ -239,7 +239,7 @@ if [[ ! -z $CS2_RCON_PORT ]]; then
     socat TCP-LISTEN:"${CS2_RCON_PORT}",fork TCP:127.0.0.1:"${CS2_PORT}" &
 fi
 
-## sxcs patch: public address of the GameServer's LoadBalancer Service (spec §6.2, §9)
+## Spawnpoint patch: public address of the GameServer's LoadBalancer Service (spec §6.2, §9)
 if [[ -s "${SPAWNPOINT_PUBLIC_IP_FILE}" ]]; then
     CS2_ADDITIONAL_ARGS="${CS2_ADDITIONAL_ARGS} +net_public_adr $(< "${SPAWNPOINT_PUBLIC_IP_FILE}")"
 fi

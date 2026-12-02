@@ -1,0 +1,21 @@
+# A competitive 5v5 template (docs/installation.md, step 9). Field reference: spec §5.1.
+apiVersion: spawnpoint.sxcs.de/v1alpha1
+kind: ServerTemplate
+metadata:
+  name: cs2-competitive
+  namespace: cs2
+spec:
+  game: cs2
+  buildPolicy: auto            # switch to manual during an event, then promote between rounds
+  bufferSize: 2                # Ready servers on top of the allocated ones
+  minReplicas: 0               # or a floor of servers started ahead of time
+  defaultTTLSeconds: 7200
+  maxTTLSeconds: 21600
+  resources:                   # requests = limits, whole CPUs
+    cpu: "2"
+    memory: 4Gi
+  env:                         # extra environment for the joedwards32/cs2 image
+    CS2_SERVER_HIBERNATE: "0"
+    CS2_GAMEALIAS: competitive
+    CS2_STARTMAP: de_dust2
+  # steamToken: disabled       # LAN mode: start without a GSLT
