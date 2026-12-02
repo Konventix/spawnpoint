@@ -1,6 +1,6 @@
 # Lint, unit/envtest tests and chart tests on every push and pull request.
 # Mirrors the lint, lint:chart and test jobs of .gitlab-ci.yml (the canonical pipeline, which also
-# builds and publishes images). This workflow publishes nothing.
+# builds and publishes images). This workflow publishes nothing; release.yml publishes to GHCR.
 name: ci
 
 on:
