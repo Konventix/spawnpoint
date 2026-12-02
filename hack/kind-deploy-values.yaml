@@ -57,6 +57,9 @@ log:
   encoder: console
 # kind has no ingress-nginx namespace: hack/kind-ui-smoke.sh plays the ingress controller from kube-system.
 networkPolicy:
+  # hack/kind-deploy.sh probes the api from namespace konventix (admitted) and default (refused).
+  apiFromNamespaces:
+    - konventix
   internalIngressFrom:
     - namespace: kube-system
       podLabels:
