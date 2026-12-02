@@ -465,7 +465,7 @@ func TestWorkloads(t *testing.T) {
 			into(t, mustFind(t, objs, "Deployment", "spawnpoint-api"), &api)
 
 			image := controller.Spec.Template.Spec.Containers[0].Image
-			if strings.HasSuffix(image, ":latest") || !strings.HasPrefix(image, "registry.sxcs.de/spawnpoint/spawnpoint:") {
+			if strings.HasSuffix(image, ":latest") || !strings.HasPrefix(image, "ghcr.io/konventix/spawnpoint:") {
 				t.Errorf("controller image %q", image)
 			}
 			if got := env(controller.Spec.Template.Spec.Containers[0], "SPAWNPOINT_IMAGE"); got != image {

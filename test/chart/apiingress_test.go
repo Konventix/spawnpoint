@@ -23,16 +23,16 @@ func TestAPIIngress(t *testing.T) {
 		values []string
 		host   string
 	}{
-		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint-api.cloud.sxcs.de"},
-		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-api-dev.cloud.sxcs.de"},
+		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint-api.example.org"},
+		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-api-dev.example.org"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			objs := render(t, "spawnpoint", tc.values...)
 			var ing networkingv1.Ingress
 			into(t, mustFind(t, objs, "Ingress", "spawnpoint-api"), &ing)
 			if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "nginx" ||
-				ing.Annotations["nginx.ingress.kubernetes.io/whitelist-source-range"] != "10.0.0.0/8" ||
-				ing.Annotations["cert-manager.io/cluster-issuer"] != "letsencrypt-prod" {
+				ing.Annotations["nginx.ingress.kubernetes.io/whitelist-source-range"] != "192.0.2.0/24" ||
+				ing.Annotations["cert-manager.io/cluster-issuer"] != "letsencrypt" {
 				t.Errorf("Ingress spawnpoint-api class %v annotations %v", ing.Spec.IngressClassName, ing.Annotations)
 			}
 			if len(ing.Spec.TLS) != 1 || !slices.Equal(ing.Spec.TLS[0].Hosts, []string{tc.host}) || ing.Spec.TLS[0].SecretName == "" {
@@ -83,7 +83,7 @@ func TestAPIIngress(t *testing.T) {
 	}
 }
 
-// checkAPIIngressPeer: the api NetworkPolicy admits RKE2's ingress-nginx in kube-system, to the
+// checkAPIIngressPeer: the api NetworkPolicy admits the ingress-nginx controller in its namespace, to the
 // http port only.
 func checkAPIIngressPeer(t *testing.T, objs []object) {
 	t.Helper()
@@ -92,12 +92,12 @@ func checkAPIIngressPeer(t *testing.T, objs []object) {
 	found := false
 	for _, rule := range np.Spec.Ingress {
 		for _, peer := range rule.From {
-			if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kube-system" {
+			if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "ingress-nginx" {
 				continue
 			}
 			found = true
-			if peer.PodSelector == nil || peer.PodSelector.MatchLabels["app.kubernetes.io/name"] != "rke2-ingress-nginx" {
-				t.Errorf("kube-system peer without the ingress-nginx pod selector: %+v", peer)
+			if peer.PodSelector == nil || peer.PodSelector.MatchLabels["app.kubernetes.io/name"] != "ingress-nginx" {
+				t.Errorf("ingress peer without the ingress-nginx pod selector: %+v", peer)
 			}
 			if len(rule.Ports) != 1 || rule.Ports[0].Port.String() != "http" {
 				t.Errorf("the ingress controller may reach api ports %+v, want only http", rule.Ports)

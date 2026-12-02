@@ -55,3 +55,10 @@ ui:
 log:
   level: debug
   encoder: console
+# kind has no ingress-nginx namespace: hack/kind-ui-smoke.sh plays the ingress controller from kube-system.
+networkPolicy:
+  internalIngressFrom:
+    - namespace: kube-system
+      podLabels:
+        app.kubernetes.io/name: ingress-nginx
+        app.kubernetes.io/component: controller

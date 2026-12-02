@@ -133,14 +133,14 @@ spec:
     {{- end }}
 {{- if $a.ingress.enabled }}
 ---
-# Internal face only (class nginx, 10/8). Only the path prefix /v1 (the REST API, bearer token
+# Internal face only (class nginx). Only the path prefix /v1 (the REST API, bearer token
 # required): /metrics, /healthz and /readyz share the port and stay unrouted; the internal claim port
 # is not in the Service port the Ingress points at.
 {{ include "spawnpoint.internalIngress" (dict "root" . "component" "api" "name" "spawnpoint-api" "ingress" $a.ingress "service" $a.service.name "paths" (list "/v1")) }}
 {{- end }}
 {{- if $a.gateway.enabled }}
 ---
-# Gateway API successor of the Ingress above (platform ADR-0038): the same host, only /v1.
+# Gateway API successor of the Ingress above : the same host, only /v1.
 {{ include "spawnpoint.internalGateway" (dict "root" . "component" "api" "name" "spawnpoint-api" "gateway" $a.gateway "service" $a.service.name "port" $a.service.port "paths" (list "/v1")) }}
 {{- end }}
 {{- if gt (int $a.replicas) 1 }}

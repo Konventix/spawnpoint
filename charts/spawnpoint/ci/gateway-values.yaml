@@ -1,6 +1,5 @@
-# Render fixture for CI (make chart-test): prod-values.yaml with Gateway API instead of Ingress
-# (the SXCS platform's ADR-0038): api and ui each get a Gateway (class internal) and an HTTPRoute,
-# no Ingress. Not a deployment file.
+# Render fixture for CI (make chart-test): prod-values.yaml with Gateway API instead of Ingress:
+# api and ui each get a Gateway (class internal) and an HTTPRoute, no Ingress. Not a deployment file.
 gameNamespace: cs2
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -9,11 +8,15 @@ imagePullSecrets:
 controller:
   goldenPVC:
     create: true
+    storageClass: block-retain
+  volumeSnapshotClass: block-snap
+  verifyStorageClass: block
+  fleetStorageClass: block
   webhook:
     url: http://konventix.konventix.svc.cluster.local/webhooks/spawnpoint
 api:
   oidc:
-    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    issuerURL: https://idp.example.org/application/o/spawnpoint/
     audience: spawnpoint
   internal:
     enabled: true
@@ -21,9 +24,9 @@ api:
     enabled: false
   gateway:
     enabled: true
-    host: spawnpoint-api.cloud.sxcs.de
+    host: spawnpoint-api.example.org
     tlsSecretName: spawnpoint-api-gw-tls
-    clusterIssuer: letsencrypt-prod
+    clusterIssuer: letsencrypt
 ui:
   enabled: true
   addressPoolSize: 41
@@ -31,8 +34,11 @@ ui:
     enabled: false
   gateway:
     enabled: true
-    host: spawnpoint.cloud.sxcs.de
+    host: spawnpoint.example.org
     tlsSecretName: spawnpoint-ui-gw-tls
-    clusterIssuer: letsencrypt-prod
+    clusterIssuer: letsencrypt
+networkPolicy:
+  apiFromNamespaces: [konventix]
+  metricsFromNamespaces: [victoria-metrics]
 monitoring:
   enabled: true

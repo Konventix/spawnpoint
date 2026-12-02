@@ -1,11 +1,11 @@
-# Example values for the dev release in namespace spawnpoint-dev with game namespace cs2-dev (spec §19
-# "Dev-Umgebung", "Namespaces und Rancher-Projekte"), on top of values.yaml. The HelmOp in
-# fleet-workloads carries the real copy (docs/deployment.md).
+# Example values for a second, smaller "dev" release in namespace spawnpoint-dev with game namespace
+# cs2-dev (spec §19 "Dev-Umgebung"), on top of values.yaml. Hosts and class names are examples
+# (the storage classes are the ones make kind-up creates); docs/deployment.md describes the rollout.
 
 gameNamespace: cs2-dev
 
-# The registry is private; the Secret is a GitLab deploy token (read_registry) as dockerconfigjson. It
-# must exist in spawnpoint-dev (the chart's pods) and in cs2-dev (verification and game server pods).
+# Only needed for a private registry: a dockerconfigjson Secret. It must exist in spawnpoint-dev
+# (the chart's pods) and in cs2-dev (verification and game server pods).
 imagePullSecrets:
   - name: spawnpoint-registry-pull
 
@@ -20,15 +20,18 @@ log:
 controller:
   goldenPVC:
     name: cs2-golden
+    storageClass: block-retain
+  volumeSnapshotClass: block-snap
+  verifyStorageClass: block
+  fleetStorageClass: block
   # Smaller fleets than the LAN.
   fleetMaxReplicas: 4
-  # spawnpoint-dev has no spawnpoint-steam Secret yet: servers start without GSLT. Switch to required
-  # once the key is there (it shares the Steam account with production; memos keep the pools apart,
-  # spec §5.4).
+  # No spawnpoint-steam Secret: servers start without GSLT. Switch to required once the key is there
+  # (a dev release may share the Steam account with production; memos keep the pools apart, spec §5.4).
   steamToken: disabled
   leaseRetention: 24h
   webhook:
-    # Konventix dev (namespace konventix). Empty disables webhooks until the receiver exists.
+    # Receiver of the lease events. Empty disables webhooks until the receiver exists.
     url: ""
     existingSecret: spawnpoint-webhook
     secretKey: secret
@@ -42,15 +45,17 @@ controller:
 api:
   replicas: 1
   oidc:
-    # Authentik (idp.sxcs.de) application of Spawnpoint. Slug and client id are placeholders until the
-    # provider exists (spec §19 point 4); the issuer ends with a slash like every Authentik issuer.
-    issuerURL: https://idp.sxcs.de/application/o/spawnpoint/
+    # OIDC application of Spawnpoint at your provider. Slug and client id are placeholders; the issuer
+    # of an Authentik provider ends with a slash.
+    issuerURL: https://idp.example.org/application/o/spawnpoint/
     audience: spawnpoint
-  # Konventix dev reaches the API through the internal ingress (only /v1). DNS:
-  # spawnpoint-api-dev.cloud.sxcs.de -> 10.97.142.200 in the internal resolver.
+  # The client reaches the API through an internal ingress (only /v1 is routed).
   ingress:
     enabled: true
-    host: spawnpoint-api-dev.cloud.sxcs.de
+    host: spawnpoint-api-dev.example.org
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
   resources:
     requests:
       cpu: 10m
@@ -58,15 +63,18 @@ api:
     limits:
       memory: 192Mi
 
-# Status page for the dev release (docs/ui.md). DNS: spawnpoint-dev.cloud.sxcs.de -> 10.97.142.200 in the
-# internal resolver, like tmt.cloud.sxcs.de.
+# Status page for the dev release (docs/ui.md).
 ui:
   enabled: true
   ingress:
-    host: spawnpoint-dev.cloud.sxcs.de
+    enabled: true
+    host: spawnpoint-dev.example.org
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+      nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
 
-# The dev release follows Steam like production: with the watcher off cs2-dev kept 1.41.8.8 after the
-# 1.41.8.9 update (07.10.2026) and up-to-date clients could not join. Fetching the app info twice
+# The dev release follows Steam like production: with the watcher off a dev server stays one CS2
+# version behind after an update and up-to-date clients cannot join. Fetching the app info twice
 # (prod and dev) costs nothing.
 versionWatcher:
   enabled: true

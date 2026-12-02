@@ -1,16 +1,17 @@
-# Defaults for the production release (spec §3, §19 "Namespaces und Rancher-Projekte"). Two
+# Defaults (spec §3, §19). Values marked "required" depend on your cluster and have no default:
+# the chart refuses to render without them (docs/examples/values.yaml is a complete example). Two
 # namespaces:
-# - the release namespace (helm --namespace: spawnpoint, Rancher project "Spawnpoint"): Spawnpoint
-#   itself, i.e. the Deployments, Services, Ingresses, NetworkPolicies, monitoring objects, the
+# - the release namespace (helm --namespace, e.g. spawnpoint): Spawnpoint itself, i.e. the Deployments, Services, Ingresses, NetworkPolicies, monitoring objects, the
 #   version watcher, the leader election Lease and the Secrets Spawnpoint consumes (spawnpoint-steam,
 #   spawnpoint-webhook, the image pull secret);
-# - the game namespace (gameNamespace: cs2, Rancher project "Gameservers"): the CRs and everything
+# - the game namespace (gameNamespace, e.g. cs2): the CRs and everything
 #   the controller manages (Fleets, GameServers, their Services, golden PVC, snapshots, build Jobs,
 #   verification pods, credentials and token Secrets). The Roles for those are bound there to the
 #   ServiceAccounts in the release namespace; TokenReview is the only cluster-wide rule.
-# values-dev.yaml is the example for spawnpoint-dev / cs2-dev; docs/deployment.md has the HelmOp.
+# values-dev.yaml is the example for a second, smaller release (spawnpoint-dev / cs2-dev);
+# docs/deployment.md describes the rollout.
 
-# The game namespace (required): cs2 in production, cs2-dev for dev. It must exist (Agones manages
+# The game namespace (required), e.g. cs2 (cs2-dev for a dev release). It must exist (Agones manages
 # game servers there) and is not created by the chart.
 gameNamespace: ""
 
@@ -18,14 +19,14 @@ gameNamespace: ""
 # same reference on (SPAWNPOINT_IMAGE) to the build verifier, rcon-init and sidecar containers it
 # creates, so every role runs the same digest.
 image:
-  repository: registry.sxcs.de/spawnpoint/spawnpoint
-  # Empty: the chart's appVersion, which the release pipeline sets to the release (X.Y.Z).
+  repository: ghcr.io/konventix/spawnpoint
+  # Empty: the chart's appVersion, which the release workflow sets to the release (X.Y.Z).
   tag: ""
-  # sha256:... appended as repository:tag@digest. The release pipeline fills it in the packaged chart.
+  # sha256:... appended as repository:tag@digest. The release pipeline can fill it in the packaged chart.
   digest: ""
   pullPolicy: IfNotPresent
 
-# Pull secrets (the registry is private): the chart's own pods in the release namespace, and through
+# Pull secrets (only needed for a private registry): the chart's own pods in the release namespace, and through
 # --image-pull-secrets also the pods the controller creates with the Spawnpoint image in the game
 # namespace (build verification pod, game server pods with rcon-init, sidecar and token-claim). The
 # Secrets must exist in both namespaces under the same name.
@@ -55,7 +56,7 @@ crds:
 # RBAC for people (docs/deployment.md "RBAC for people"): ClusterRoles spawnpoint-aggregate-view
 # (get/list/watch on the four CRDs, labelled aggregate-to-view) and spawnpoint-aggregate-edit (plus
 # create/update/patch/delete, no status; aggregate-to-edit and aggregate-to-admin). The default
-# view/edit/admin ClusterRoles, and through them Rancher's project roles (read-only, member, owner),
+# view/edit/admin ClusterRoles, and through them project roles built on them (e.g. Rancher's read-only, member, owner),
 # then cover the Spawnpoint resources in the game namespace. Cluster-wide like the CRDs: rendered only
 # with crds.install, i.e. by the one release that owns the CRDs.
 rbac:
@@ -70,11 +71,15 @@ controller:
     # Create the golden PVC with the chart, in the game namespace (kept on uninstall). Leave false
     # when it exists already: Helm cannot adopt it without takeOwnership.
     create: false
-    storageClass: ceph-rbd-retain
+    # Required with create: true. Use a class with reclaimPolicy Retain, so an uninstall never
+    # loses the install.
+    storageClass: ""
     size: 200Gi
-  volumeSnapshotClass: csi-rbd-snap
-  verifyStorageClass: ceph-rbd
-  fleetStorageClass: ceph-rbd
+  # Required: the VolumeSnapshotClass of the golden PVC's CSI driver, and the StorageClasses of the
+  # clones (verification pod, game servers). Same driver as the snapshot class.
+  volumeSnapshotClass: ""
+  verifyStorageClass: ""
+  fleetStorageClass: ""
   fleetMaxReplicas: 40
   metallbAddressPool: gameserver
   leaseRetention: 72h
@@ -117,7 +122,7 @@ controller:
     secretKey: secret
     giveUp: 1h
   # Steam Web API key for the SteamServerAccount controller (M8, spec §6.5). The Secret comes from
-  # the ExternalSecret spawnpoint-steam in fleet-workloads, in the release namespace; only the
+  # a Secret named spawnpoint-steam (e.g. from an ExternalSecret) in the release namespace; only the
   # controller reads it (spec §12). optional: the pod starts without it (dev, kind).
   steam:
     existingSecret: spawnpoint-steam
@@ -149,7 +154,7 @@ controller:
 
 api:
   replicas: 2
-  # OIDC (Authentik) of the REST API (spec §7), both required.
+  # OIDC provider (e.g. Authentik, Keycloak) of the REST API (spec §7), both required.
   oidc:
     issuerURL: ""
     audience: ""
@@ -159,23 +164,23 @@ api:
     port: 80
   # Ingress on the internal face for Konventix outside the cluster (spec §7, §12). Only the path
   # prefix /v1 is routed: /metrics, /healthz and /readyz (same port, unauthenticated) and the internal
-  # claim port never are. Auth stays the Authentik JWT. The NetworkPolicy additionally admits the
-  # internal ingress controller (networkPolicy.internalIngressFrom) to the http port. DNS: the internal
-  # resolver needs the host -> 10.97.142.200 (docs/deployment.md).
+  # claim port never are. Auth stays the OIDC JWT. The NetworkPolicy additionally admits the
+  # internal ingress controller (networkPolicy.internalIngressFrom) to the http port. Restrict who
+  # can reach the host (source ranges, internal DNS) with annotations and your network; the
+  # annotations below are an example for ingress-nginx.
   ingress:
     enabled: false
     className: nginx
-    # spawnpoint: spawnpoint-api.cloud.sxcs.de, spawnpoint-dev: spawnpoint-api-dev.cloud.sxcs.de
-    host: spawnpoint-api.cloud.sxcs.de
+    # Required when enabled, e.g. spawnpoint-api.example.org
+    host: ""
     tlsSecretName: spawnpoint-api-tls
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt-prod
-      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
-  # Gateway API on the internal face (the SXCS platform's ADR-0038), the successor of ingress: a
-  # Gateway (HTTP + HTTPS listener for host) and an HTTPRoute for /v1 only, like the Ingress. The
-  # 10/8 rule is the platform's entrypoint rule; no per-route policy. clusterIssuer annotates the
-  # Gateway for cert-manager's gateway-shim, which issues tlsSecretName. Both may be on during the
-  # switch; the platform's IP move decides which one serves.
+    annotations: {}
+    #  cert-manager.io/cluster-issuer: letsencrypt
+    #  nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
+  # Gateway API alternative to ingress: a Gateway (HTTP + HTTPS listener for host) and an HTTPRoute
+  # for /v1 only, like the Ingress. Access rules belong to your Gateway or its entrypoint. clusterIssuer
+  # annotates the Gateway for cert-manager's gateway-shim, which issues tlsSecretName. Both may be on
+  # during a switch from one to the other.
   gateway:
     enabled: false
     className: internal
@@ -214,19 +219,19 @@ api:
   podAnnotations: {}
 
 # Read-only status page (role ui, spec §13 "Status-Oberfläche", docs/ui.md): health traffic light,
-# servers, leases, builds, Steam pool. No login of its own: it is reachable only through the internal
-# ingress (class nginx, 10.0.0.0/8 whitelist) and its NetworkPolicy admits only that ingress
-# controller (networkPolicy.internalIngressFrom). It reads the CRs, GameServers, Fleets, the game
+# servers, leases, builds, Steam pool. No login of its own: expose it only through an internal
+# ingress or Gateway (restrict the source addresses there) and its NetworkPolicy admits only that
+# ingress controller (networkPolicy.internalIngressFrom). It reads the CRs, GameServers, Fleets, the game
 # server Services, WebhookGaveUp events and the version watcher heartbeat ConfigMap in the game
 # namespace, the controller's Lease and the api Deployment in the release namespace; its Roles have
 # no Secrets.
 ui:
   enabled: false
-  # Size of the MetalLB pool of the game server Services (gameserver: 10.99.142.110-150), shown as
-  # "addresses in use / pool size" (--ui-address-pool-size).
-  addressPoolSize: 41
+  # Size of the MetalLB pool of the game server Services (metallbAddressPool), shown as
+  # "addresses in use / pool size" (--ui-address-pool-size). Set it to your pool's size.
+  addressPoolSize: 10
   # Time zone of every displayed time (--ui-timezone).
-  timeZone: Europe/Berlin
+  timeZone: UTC
   # Auto-refresh interval of the pages, at least 5s (--ui-refresh).
   refresh: 10s
   # Warn (banner, check "Version watcher") when the version watcher's last successful run is older
@@ -236,15 +241,15 @@ ui:
     name: spawnpoint-ui
     port: 80
   ingress:
-    enabled: true
-    # RKE2's internal ingress-nginx (10.97.142.200). The internal DNS resolver needs the host -> that IP.
+    enabled: false
     className: nginx
-    host: spawnpoint.cloud.sxcs.de
-    # cert-manager writes the certificate into this Secret (annotation below).
+    # Required when enabled, e.g. spawnpoint.example.org
+    host: ""
+    # cert-manager writes the certificate into this Secret (with the annotation below).
     tlsSecretName: spawnpoint-ui-tls
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt-prod
-      nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+    annotations: {}
+    #  cert-manager.io/cluster-issuer: letsencrypt
+    #  nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.0/24
   # Gateway API successor of ingress (see api.gateway): every path to the ui Service.
   gateway:
     enabled: false
@@ -294,40 +299,37 @@ versionWatcher:
 # Pod-level NetworkPolicies for the pods in the release namespace (spec §12). Ingress only: the API
 # from Konventix, metrics from the monitoring namespace, the api's internal claim port from the game
 # namespace (gameNamespace). Egress stays open on purpose: the controller talks to the Kubernetes API,
-# Steam, Konventix (webhooks) and the api to Authentik (JWKS); none of those has a stable address
+# Steam, Konventix (webhooks) and the api to the OIDC provider (JWKS); none of those has a stable address
 # a policy could name.
 networkPolicy:
   enabled: true
   # Namespaces (kubernetes.io/metadata.name) that may call the REST API.
-  apiFromNamespaces:
-    - konventix
+  apiFromNamespaces: []
   # Namespaces that may scrape /metrics of the controller and the api. The api serves /metrics on
   # its API port, so these namespaces reach that port (requests to /v1 still need a token).
-  metricsFromNamespaces:
-    - victoria-metrics
-  # Pods of the internal ingress controller: RKE2's ingress-nginx (class nginx) in kube-system, on the
-  # pod network (hostPort off, LoadBalancer 10.97.142.200). They may reach the ui (ui.enabled) and the
-  # api's http port (api.ingress.enabled).
+  metricsFromNamespaces: []
+  # Pods of the internal ingress controller (default: the upstream ingress-nginx chart). They may
+  # reach the ui (ui.enabled) and the api's http port (api.ingress.enabled or api.gateway.enabled).
+  # Adjust namespace and labels to your ingress controller or Gateway implementation.
   internalIngressFrom:
-    - namespace: kube-system
+    - namespace: ingress-nginx
       podLabels:
-        app.kubernetes.io/name: rke2-ingress-nginx
+        app.kubernetes.io/name: ingress-nginx
         app.kubernetes.io/component: controller
 
-# Observability through the cluster's VictoriaMetrics stack and grafana-operator (spec §13,
-# docs/operations.md), the Konventix chart's pattern. Off by default: the objects need the
-# VictoriaMetrics operator and grafana-operator CRDs. When on:
+# Observability through VictoriaMetrics and grafana-operator (spec §13, docs/operations.md). Off by
+# default: the objects need the VictoriaMetrics operator and grafana-operator CRDs. When on:
 # - VMServiceScrape spawnpoint-controller (Service spawnpoint-controller-metrics, plain HTTP :8080)
 #   and spawnpoint-api (the API Service's http port, /metrics), job labels spawnpoint-controller and
 #   spawnpoint-api. vmagent selects every VMServiceScrape; the scraper's namespace must be in
-#   networkPolicy.metricsFromNamespaces (victoria-metrics, the default).
+#   networkPolicy.metricsFromNamespaces (e.g. victoria-metrics).
 # - VMRule spawnpoint with the alerts of docs/operations.md, every rule labelled team: spawnpoint.
-#   Alertmanager has no route for that team yet: they go to its default receiver.
+#   Route that team in Alertmanager, or they go to its default receiver.
 # - One GrafanaDashboard per files/dashboards/*.json (Overview, Logs, Game servers). Their uids are
 #   fixed and they cover every release through two variables (namespace: the release namespace of
 #   Spawnpoint's pods and metrics; game_namespace: the game server, build and verification pods):
-#   enable dashboards in one release per Grafana only (spawnpoint), set monitoring.dashboards.enabled
-#   false in the others (spawnpoint-dev).
+#   enable dashboards in one release per Grafana only, set monitoring.dashboards.enabled
+#   false in the others.
 monitoring:
   enabled: false
   scrape:

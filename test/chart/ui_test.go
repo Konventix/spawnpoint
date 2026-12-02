@@ -8,6 +8,7 @@ package chart
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,9 +25,10 @@ func TestUI(t *testing.T) {
 	for name, tc := range map[string]struct {
 		values     []string
 		host, game string
+		pool       int
 	}{
-		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint.cloud.sxcs.de", "cs2"},
-		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-dev.cloud.sxcs.de", "cs2-dev"},
+		"prod": {[]string{chartDir + "/ci/prod-values.yaml"}, "spawnpoint.example.org", "cs2", 41},
+		"dev":  {[]string{chartDir + "/values-dev.yaml"}, "spawnpoint-dev.example.org", "cs2-dev", 10},
 	} {
 		t.Run(name, func(t *testing.T) {
 			objs := render(t, "spawnpoint", tc.values...)
@@ -43,7 +45,7 @@ func TestUI(t *testing.T) {
 			}
 			args := strings.Join(c.Args, " ")
 			for _, want := range []string{"--role=ui", "--namespace=" + tc.game + " ", "--ui-bind-address=:8080",
-				"--ui-api-deployment=spawnpoint-api", "--ui-address-pool-size=41", "--ui-timezone=Europe/Berlin"} {
+				"--ui-api-deployment=spawnpoint-api", "--ui-address-pool-size=" + strconv.Itoa(tc.pool), "--ui-timezone=UTC"} {
 				if !strings.Contains(args, want) {
 					t.Errorf("ui args lack %s: %s", want, args)
 				}
@@ -114,8 +116,8 @@ func checkUIIngress(t *testing.T, objs []object, host string) {
 	if len(ing.Spec.TLS) != 1 || !slices.Equal(ing.Spec.TLS[0].Hosts, []string{host}) || ing.Spec.TLS[0].SecretName == "" {
 		t.Errorf("Ingress TLS %+v", ing.Spec.TLS)
 	}
-	if ing.Annotations["nginx.ingress.kubernetes.io/whitelist-source-range"] != "10.0.0.0/8" ||
-		ing.Annotations["cert-manager.io/cluster-issuer"] != "letsencrypt-prod" {
+	if ing.Annotations["nginx.ingress.kubernetes.io/whitelist-source-range"] != "192.0.2.0/24" ||
+		ing.Annotations["cert-manager.io/cluster-issuer"] != "letsencrypt" {
 		t.Errorf("Ingress annotations %v", ing.Annotations)
 	}
 
@@ -129,9 +131,9 @@ func checkUINetworkPolicyAndRole(t *testing.T, objs []object) {
 		t.Fatalf("NetworkPolicy spawnpoint-ui %+v", np.Spec)
 	}
 	peers := np.Spec.Ingress[0].From
-	if len(peers) != 1 || peers[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kube-system" ||
-		peers[0].PodSelector == nil || peers[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "rke2-ingress-nginx" {
-		t.Errorf("NetworkPolicy peers %+v, want only RKE2's ingress-nginx in kube-system", peers)
+	if len(peers) != 1 || peers[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "ingress-nginx" ||
+		peers[0].PodSelector == nil || peers[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "ingress-nginx" {
+		t.Errorf("NetworkPolicy peers %+v, want only the ingress-nginx controller", peers)
 	}
 	if p := np.Spec.Ingress[0].Ports; len(p) != 1 || p[0].Port.String() != "http" {
 		t.Errorf("NetworkPolicy ports %+v", p)

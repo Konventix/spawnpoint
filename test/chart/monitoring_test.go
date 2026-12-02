@@ -62,7 +62,8 @@ func countKind(objs []object, kind string) int {
 func TestMonitoringOffByDefault(t *testing.T) {
 	for name, values := range map[string][]string{
 		"defaults": {writeValues(t,
-			"gameNamespace: cs2\napi: {oidc: {issuerURL: https://idp.example/, audience: spawnpoint}}")},
+			"gameNamespace: cs2\napi: {oidc: {issuerURL: https://idp.example/, audience: spawnpoint}}\n"+
+				"controller: {volumeSnapshotClass: s, verifyStorageClass: s, fleetStorageClass: s}")},
 		"dev": {chartDir + "/values-dev.yaml"},
 		"off": {chartDir + "/ci/prod-values.yaml", writeValues(t, "monitoring: {enabled: false}")},
 	} {
