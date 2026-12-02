@@ -1,4 +1,9 @@
-# Spawnpoint
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/spawnpoint-horizontal-travertine.svg">
+    <img src="docs/assets/logo/spawnpoint-horizontal-ink.svg" alt="Spawnpoint" height="48">
+  </picture>
+</h1>
 
 [![CI](https://github.com/Konventix/spawnpoint/actions/workflows/ci.yml/badge.svg)](https://github.com/Konventix/spawnpoint/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
@@ -218,6 +223,9 @@ The AGPL allows any use, including commercial use. If you run a modified Spawnpo
 service, you must offer its source code to the users of that service. As with Konventix, the
 copyright is held solely by the author, which keeps dual licensing possible; for that reason
 external contributions require a CLA.
+
+The Spawnpoint name and logo (`docs/assets/logo/`) are brand identifiers of the project and are not
+licensed under the AGPL: use them unmodified to refer to Spawnpoint, not as the identity of a fork.
 
 Counter-Strike and Steam are trademarks of Valve Corporation. Spawnpoint is not affiliated with Valve
 or with the Agones project.
