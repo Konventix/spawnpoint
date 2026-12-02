@@ -82,7 +82,7 @@ func TestServerTemplateCreateValidation(t *testing.T) {
 			s.Spec.MaxTTLSeconds = new(int32(3600))
 			s.Spec.CPUClass = "fast"
 			s.Spec.PromotedBuild = exampleBuild
-			s.Spec.ConfigBundleURL = "https://cfg.sxcs.de/cs2/competitive.tar.gz"
+			s.Spec.ConfigBundleURL = "https://cfg.example.org/cs2/competitive.tar.gz"
 			s.Spec.Env = map[string]string{"CS2_SERVER_HIBERNATE": "0", "_X1": ""}
 			s.Spec.SteamToken = spawnpointv1alpha1.SteamTokenDisabled
 		}, ""},
@@ -109,7 +109,7 @@ func TestServerTemplateCreateValidation(t *testing.T) {
 		{"memory zero", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.Resources.Memory = resource.MustParse("0") }, "memory must be positive"},
 		{"cpuClass not a label value", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.CPUClass = "fast!" }, "spec.cpuClass"},
 		{"cpuClass too long", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.CPUClass = strings.Repeat("a", 64) }, "spec.cpuClass"},
-		{"configBundleURL ftp", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.ConfigBundleURL = "ftp://cfg.sxcs.de/x" }, errConfigURL},
+		{"configBundleURL ftp", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.ConfigBundleURL = "ftp://cfg.example.org/x" }, errConfigURL},
 		{"configBundleURL relative", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.ConfigBundleURL = "/cs2/cfg.tar.gz" }, errConfigURL},
 		{"configBundleURL garbage", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.ConfigBundleURL = "not a url" }, errConfigURL},
 		{"env key starts with digit", func(s *spawnpointv1alpha1.ServerTemplate) { s.Spec.Env = map[string]string{"1BAD": "x"} }, "env keys must be environment variable names"},

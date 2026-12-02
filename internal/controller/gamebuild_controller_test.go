@@ -125,7 +125,7 @@ var _ = Describe("GameBuild Controller", func() {
 		snap := &snapshotv1.VolumeSnapshot{}
 		Expect(k8sClient.Get(ctx, key(ns, gb.Name), snap)).To(Succeed())
 		Expect(*snap.Spec.Source.PersistentVolumeClaimName).To(Equal(testGoldenPVC))
-		Expect(*snap.Spec.VolumeSnapshotClassName).To(Equal("csi-rbd-snap"))
+		Expect(*snap.Spec.VolumeSnapshotClassName).To(Equal("block-snap"))
 		Expect(snap.OwnerReferences).To(BeEmpty(), "snapshots outlive their GameBuild (spec §6.3)")
 		Expect(snap.Annotations).To(HaveKeyWithValue(AnnotationGameBuild, gb.Name))
 		Expect(drainEvents(recorder)).To(ContainElement(ContainSubstring(EventSnapshotCreated)))
@@ -324,7 +324,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 		Recorder:  recorder,
 		Config: BuildConfig{
 			GoldenPVC:           testGoldenPVC,
-			VolumeSnapshotClass: "csi-rbd-snap",
+			VolumeSnapshotClass: "block-snap",
 			SteamCMDImage:       testImage,
 			// The build Job has no placement (default); the test pod runs on the game server node.
 			BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),
@@ -336,7 +336,7 @@ func newTestReconciler(recorder *events.FakeRecorder) *GameBuildReconciler {
 			SnapshotTimeout:    30 * time.Minute,
 			CS2Image:           testCS2Image,
 			SpawnpointImage:    testSpawnpointImage,
-			VerifyStorageClass: "ceph-rbd",
+			VerifyStorageClass: "block",
 			VerifyTimeout:      15 * time.Minute,
 			VerifyCPU:          resource.MustParse("2"),
 			VerifyMemory:       resource.MustParse("4Gi"),

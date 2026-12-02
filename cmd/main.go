@@ -229,9 +229,9 @@ func main() {
 	flag.StringVar(&apiOpts.BindAddress, "api-bind-address", ":8080",
 		"API: listen address of the REST API, /healthz, /readyz and /metrics.")
 	flag.StringVar(&apiOpts.IssuerURL, "oidc-issuer-url", "",
-		"API: OIDC issuer (Authentik application) whose discovery document and JWKS validate bearer tokens.")
+		"API: OIDC issuer (application of your OIDC provider) whose discovery document and JWKS validate bearer tokens.")
 	flag.StringVar(&apiOpts.Audience, "oidc-audience", "",
-		"API: value the aud claim of a token must contain (client id of the Authentik provider for Spawnpoint).")
+		"API: value the aud claim of a token must contain (client id of the OIDC provider application for Spawnpoint).")
 	flag.IntVar(&apiOpts.MaxEventStreams, "api-max-event-streams", api.DefaultMaxStreams,
 		"API: maximum number of open SSE streams (GET /v1/events) of this replica; more are answered 503 with Retry-After.")
 	flag.StringVar(&apiOpts.InternalBindAddress, "internal-bind-address", ":8082",

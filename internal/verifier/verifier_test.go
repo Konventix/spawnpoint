@@ -44,10 +44,10 @@ func TestParseVersion(t *testing.T) {
 		},
 		{
 			name: "cs2 status line",
-			out: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : sxcs\n" +
+			out: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : spawnpoint\n" +
 				"version  : 1.41.0.9/14109 9842 secure  public\nos/type  : Linux dedicated\n",
 			version: "1.41.0.9",
-			raw: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : sxcs\n" +
+			raw: "Server:  Running [0.0.0.0:27015]\nClient:  Disconnected\nhostname : spawnpoint\n" +
 				"version  : 1.41.0.9/14109 9842 secure  public\nos/type  : Linux dedicated",
 		},
 		{

@@ -17,10 +17,10 @@ import (
 	spawnpointv1alpha1 "github.com/konventix/spawnpoint/api/v1alpha1"
 )
 
-// Defaults for FleetConfig, matching the RKE2 cluster (spec §6.2).
+// Defaults for FleetConfig, matching the reference deployment (spec §6.2).
 const (
 	// DefaultFleetStorageClass is the StorageClass of the game server clones.
-	DefaultFleetStorageClass = "ceph-rbd"
+	DefaultFleetStorageClass = "block"
 	// DefaultFleetMaxReplicas is maxReplicas of the FleetAutoscaler: the MetalLB pool has 41
 	// addresses, one stays in reserve.
 	DefaultFleetMaxReplicas = 40

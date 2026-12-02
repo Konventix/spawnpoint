@@ -3,7 +3,7 @@
 // (keeps the scroll position, unlike a full reload); pauses while the tab is hidden. Elements with
 // data-ts (unix seconds) show "in 1h 20m" / "5m ago", recomputed every second against the server's
 // clock (data-now) so a wrong client clock does not matter. Absolute times are rendered by the
-// server in its time zone (Europe/Berlin).
+// server in its time zone (UTC).
 (function () {
   "use strict";
   var offset = 0; // server time minus client time, in seconds

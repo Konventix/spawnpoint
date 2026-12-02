@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package auth validates the bearer JWTs of the REST API locally (spec §7, §12): signature against
 // the JWKS from the issuer's OIDC discovery document, iss, aud, exp and nbf, and the scopes of the
-// space-separated scope claim. Authentik is the only issuer and is never called per request.
+// space-separated scope claim. The configured OIDC provider is the only issuer and is never called per request.
 //
 // JWT parsing and signature checks use github.com/go-jose/go-jose/v4. The JWKS cache is our own,
 // small piece: it is loaded at start (readiness), refreshed periodically and refetched on an
@@ -60,7 +60,7 @@ type Config struct {
 	// IssuerURL is the issuer; its discovery document is IssuerURL + /.well-known/openid-configuration
 	// (without a trailing slash of IssuerURL) and must name exactly this issuer.
 	IssuerURL string
-	// Audience must be contained in the aud claim (client id of the Authentik provider).
+	// Audience must be contained in the aud claim (client id of the OIDC provider application).
 	Audience string
 	// Leeway for exp, nbf and iat. 0 means DefaultLeeway.
 	Leeway time.Duration
@@ -302,7 +302,7 @@ type extraClaims struct {
 	AZP      string     `json:"azp"`
 }
 
-// scopeClaim accepts the scope claim as a space-separated string (RFC 8693, Authentik) or as an
+// scopeClaim accepts the scope claim as a space-separated string (RFC 8693) or as an
 // array of strings.
 type scopeClaim []string
 

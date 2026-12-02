@@ -91,7 +91,7 @@ const (
 	internalTokenExpiry = int64(600)
 )
 
-// Health checking of the GameServers, as in the prototype fleet: the sidecar pings every 5s.
+// Health checking of the GameServers, as for any Agones Fleet: the sidecar pings every 5s.
 var fleetHealth = agonesv1.Health{InitialDelaySeconds: 120, PeriodSeconds: 10, FailureThreshold: 3}
 
 // Requests equal limits of the Spawnpoint containers in the game server pod (Guaranteed QoS).

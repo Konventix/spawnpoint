@@ -78,7 +78,7 @@ func TestServerLeaseCreateValidation(t *testing.T) {
 			l.Spec.AllocationDeadlineSeconds = new(int32(60))
 			l.Spec.Labels = labelMap{
 				"konventix.match-id":            "4711",
-				"konventix.sxcs.de/team":        "Team_A.1",
+				"example.org/team":              "Team_A.1",
 				"empty":                         "",
 				strings.Repeat("k", 63):         labelValue(strings.Repeat("v", 63)),
 				"example.com/" + "x":            "y",
@@ -186,7 +186,7 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 		Phase:          spawnpointv1alpha1.LeasePhaseReady,
 		GameServerName: gameServerName,
 		Build:          exampleBuild,
-		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.111", Port: 27015, TVPort: 27020},
+		Endpoint:       &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.111", Port: 27015, TVPort: 27020},
 		CredentialsRef: lease.Name + "-credentials",
 		AllocatedAt:    &now,
 		ExpiresAt:      &expires,
@@ -207,7 +207,7 @@ func TestServerLeaseStatusSubresource(t *testing.T) {
 		t.Fatalf("get: %v", err)
 	}
 	if got.Status.Phase != spawnpointv1alpha1.LeasePhaseReady || got.Status.Endpoint == nil ||
-		got.Status.Endpoint.Host != "10.99.142.111" || !got.Status.ExpiresAt.Equal(&expires) {
+		got.Status.Endpoint.Host != "192.0.2.111" || !got.Status.ExpiresAt.Equal(&expires) {
 		t.Fatalf("status not persisted: %+v", got.Status)
 	}
 

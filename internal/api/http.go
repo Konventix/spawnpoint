@@ -31,7 +31,7 @@ import (
 )
 
 // The security scheme of the contract.
-const securityScheme = "authentik"
+const securityScheme = "oidc"
 
 var (
 	requestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{

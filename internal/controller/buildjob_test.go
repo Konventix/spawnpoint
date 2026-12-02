@@ -93,7 +93,7 @@ func TestParseNodeSelector(t *testing.T) {
 func TestBuildConfigValidate(t *testing.T) {
 	ok := BuildConfig{GoldenPVC: "g", VolumeSnapshotClass: "c", SteamCMDImage: DefaultSteamCMDImage,
 		JobDeadline: time.Hour, SnapshotTimeout: time.Minute,
-		CS2Image: DefaultCS2Image, SpawnpointImage: "registry.sxcs.de/spawnpoint/spawnpoint:sha-1234abcd",
+		CS2Image: DefaultCS2Image, SpawnpointImage: "registry.example.org/spawnpoint/spawnpoint:sha-1234abcd",
 		VerifyStorageClass: DefaultVerifyStorageClass, VerifyTimeout: time.Minute,
 		VerifyCPU: resource.MustParse(DefaultVerifyCPU), VerifyMemory: resource.MustParse(DefaultVerifyMemory),
 		BuildCPURequest:    resource.MustParse(DefaultBuildCPURequest),

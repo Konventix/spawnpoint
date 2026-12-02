@@ -127,7 +127,7 @@ var _ = Describe("GameBuild verification", func() {
 		Expect(check.Resources.Requests).To(Equal(check.Resources.Limits))
 
 		claim := spec.Volumes[0].Ephemeral.VolumeClaimTemplate.Spec
-		Expect(*claim.StorageClassName).To(Equal("ceph-rbd"))
+		Expect(*claim.StorageClassName).To(Equal("block"))
 		Expect(claim.DataSource.Kind).To(Equal("VolumeSnapshot"))
 		Expect(*claim.DataSource.APIGroup).To(Equal("snapshot.storage.k8s.io"))
 		Expect(claim.DataSource.Name).To(Equal(gb.Status.SnapshotName))

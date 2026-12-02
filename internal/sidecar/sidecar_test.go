@@ -227,10 +227,10 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 		t.Fatalf("public IP file written before the address was published: %v", err)
 	}
 
-	sdk.setAddress("10.99.142.111")
+	sdk.setAddress("192.0.2.111")
 	eventually(t, "the public IP file", func() bool {
 		b, err := os.ReadFile(o.PublicIPFile)
-		return err == nil && string(b) == "10.99.142.111"
+		return err == nil && string(b) == "192.0.2.111"
 	})
 	time.Sleep(100 * time.Millisecond)
 	if ready, _, _ := sdk.state(); ready != 0 {
@@ -263,7 +263,7 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 	}
 	assertNoPasswordAnnotation(t, sdk, password)
 	_, _, ann := sdk.state()
-	if got := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; got != "10.99.142.111:27015" {
+	if got := ann[spawnpointv1alpha1.AnnotationSDKPublicAddress]; got != "192.0.2.111:27015" {
 		t.Errorf("public address annotation = %q", got)
 	}
 
@@ -280,7 +280,7 @@ func TestRunMarksReadyAfterIPAndRCON(t *testing.T) {
 
 func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.112")
+	sdk.setAddress("192.0.2.112")
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestRunGivesUpWhenRCONNeverAnswers(t *testing.T) {
 // still loads, without a version line. That must not mark the GameServer Ready.
 func TestRunNotReadyWhileLevelLoads(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.112")
+	sdk.setAddress("192.0.2.112")
 	loading := "Server:  Inactive\nClient:  Disconnected\n----- Status -----\nQueued   :  game\n@ Current  :  levelload\n"
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
@@ -336,7 +336,7 @@ func TestRunNotReadyWhileLevelLoads(t *testing.T) {
 
 func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.113")
+	sdk.setAddress("192.0.2.113")
 	o := testOptions(t, startServer(t, "other-password", statusHandler))
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
@@ -357,7 +357,7 @@ func TestRunGivesUpOnRejectedPassword(t *testing.T) {
 // from becoming Ready; the health pings stop and the Fleet replaces it.
 func TestRunNotReadyWhenStoreRejects(t *testing.T) {
 	sdk := newFakeSDK()
-	sdk.setAddress("10.99.142.115")
+	sdk.setAddress("192.0.2.115")
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)
@@ -397,7 +397,7 @@ func TestRunIgnoresInvalidAddress(t *testing.T) {
 func TestRunFailsWhenReadyFails(t *testing.T) {
 	sdk := newFakeSDK()
 	sdk.readyErr = errors.New("sdk server gone")
-	sdk.setAddress("10.99.142.114")
+	sdk.setAddress("192.0.2.114")
 	o := testOptions(t, "")
 	if _, err := WritePassword(o.PasswordFile); err != nil {
 		t.Fatal(err)

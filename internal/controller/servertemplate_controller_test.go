@@ -67,7 +67,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		tpl := createTemplate(ns, func(t *spawnpointv1alpha1.ServerTemplate) {
 			t.Spec.CPUClass = "fast"
 			t.Spec.ConfigBundleURL = "https://example.org/cfg.tar.gz"
-			t.Spec.Env = map[string]string{"CS2_SERVERNAME": "sxcs", "CS2_PORT": "1234", "CS2_MAXPLAYERS": "12"}
+			t.Spec.Env = map[string]string{"CS2_SERVERNAME": "spawnpoint", "CS2_PORT": "1234", "CS2_MAXPLAYERS": "12"}
 		})
 		reconcileTemplate(r, tpl)
 
@@ -117,7 +117,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(cs2.Resources.Limits).To(Equal(cs2.Resources.Requests), "Guaranteed QoS")
 		Expect(cs2.Env).To(Equal([]corev1.EnvVar{
 			{Name: "CS2_MAXPLAYERS", Value: "12"},
-			{Name: "CS2_SERVERNAME", Value: "sxcs"},
+			{Name: "CS2_SERVERNAME", Value: "spawnpoint"},
 			{Name: "CS2_SKIP_UPDATE", Value: "1"},
 			{Name: "CS2_SERVER_HIBERNATE", Value: "0"},
 			{Name: "CS2_CFG_URL", Value: "https://example.org/cfg.tar.gz"},
@@ -165,7 +165,7 @@ var _ = Describe("ServerTemplate Controller", func() {
 			}
 		}
 		Expect(clone).NotTo(BeNil())
-		Expect(*clone.Spec.StorageClassName).To(Equal("ceph-rbd"))
+		Expect(*clone.Spec.StorageClassName).To(Equal("block"))
 		Expect(clone.Spec.DataSource.Kind).To(Equal("VolumeSnapshot"))
 		Expect(clone.Spec.DataSource.Name).To(Equal(newest.Name))
 		Expect(clone.Spec.Resources.Requests[corev1.ResourceStorage]).To(Equal(restore), "clone size is the restore size")
@@ -467,9 +467,9 @@ var _ = Describe("ServerTemplate Controller", func() {
 		expectTemplateNoChange(r, tpl)
 
 		By("publishing the IP MetalLB assigned")
-		setServiceIP(svc, "10.99.142.111")
+		setServiceIP(svc, "192.0.2.111")
 		reconcileTemplate(r, tpl)
-		Expect(getGameServer(gs1).Annotations).To(HaveKeyWithValue(spawnpointv1alpha1.AnnotationPublicAddress, "10.99.142.111"))
+		Expect(getGameServer(gs1).Annotations).To(HaveKeyWithValue(spawnpointv1alpha1.AnnotationPublicAddress, "192.0.2.111"))
 		Expect(getGameServer(gs2).Annotations).NotTo(HaveKey(spawnpointv1alpha1.AnnotationPublicAddress))
 		expectTemplateNoChange(r, tpl)
 
@@ -482,11 +482,11 @@ var _ = Describe("ServerTemplate Controller", func() {
 		Expect(c.Message).To(ContainSubstring(gs2.Name))
 		Expect(c.Message).NotTo(ContainSubstring(gs1.Name))
 
-		setServiceIP(getService(ns, gs2.Name), "10.99.142.112")
+		setServiceIP(getService(ns, gs2.Name), "192.0.2.112")
 		reconcileTemplate(r, tpl)
 		expectTemplateCondition(getTemplate(tpl), spawnpointv1alpha1.ServerTemplateConditionPoolExhausted,
 			metav1.ConditionFalse, ReasonAddressesAssigned)
-		Expect(getGameServer(gs2).Annotations).To(HaveKeyWithValue(spawnpointv1alpha1.AnnotationPublicAddress, "10.99.142.112"))
+		Expect(getGameServer(gs2).Annotations).To(HaveKeyWithValue(spawnpointv1alpha1.AnnotationPublicAddress, "192.0.2.112"))
 
 		By("resetting a drifted Service")
 		svc = getService(ns, gs1.Name)
@@ -520,7 +520,7 @@ func newTestTemplateReconciler(recorder *events.FakeRecorder) *ServerTemplateRec
 			GoldenPVC:        testGoldenPVC,
 			CS2Image:         testCS2Image,
 			SpawnpointImage:  testSpawnpointImage,
-			StorageClass:     "ceph-rbd",
+			StorageClass:     "block",
 			MaxReplicas:      40,
 			AddressPool:      "gameserver",
 			ServiceIPTimeout: time.Minute,
@@ -563,7 +563,7 @@ func createSnapshot(ns, name string, restoreSize *resource.Quantity) {
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source:                  snapshotv1.VolumeSnapshotSource{PersistentVolumeClaimName: new(testGoldenPVC)},
-			VolumeSnapshotClassName: new("csi-rbd-snap"),
+			VolumeSnapshotClassName: new("block-snap"),
 		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, snap)).To(Succeed())

@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"time"
 
-	// Europe/Berlin must load in the distroless image, which has no zoneinfo.
+	// UTC must load in the distroless image, which has no zoneinfo.
 	_ "time/tzdata"
 
 	agonesv1 "agones.dev/agones/pkg/apis/agones/v1"
@@ -38,10 +38,10 @@ const (
 	// DefaultLeaderLease is the controller's leader election Lease (LeaderElectionID in cmd/main.go).
 	DefaultLeaderLease   = "f059856e.sxcs.de"
 	DefaultAPIDeployment = "spawnpoint-api"
-	// DefaultAddressPoolSize is the size of the MetalLB pool gameserver (10.99.142.110-150, spec §6.2).
+	// DefaultAddressPoolSize is the size of the MetalLB pool gameserver of the reference deployment (spec §6.2).
 	DefaultAddressPoolSize = 41
 	DefaultWebhookWindow   = time.Hour
-	DefaultTimeZone        = "Europe/Berlin"
+	DefaultTimeZone        = "UTC"
 	DefaultRefresh         = 10 * time.Second
 	// DefaultWatcherStaleAfter is how old the version watcher's last successful run may be (it runs
 	// every 5 minutes); the alert SpawnpointVersionWatcherStale uses the same default.

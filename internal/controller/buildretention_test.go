@@ -284,7 +284,7 @@ func createBuildSnapshot(ns, name, owner string) {
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
 			Source:                  snapshotv1.VolumeSnapshotSource{PersistentVolumeClaimName: new(testGoldenPVC)},
-			VolumeSnapshotClassName: new("csi-rbd-snap"),
+			VolumeSnapshotClassName: new("block-snap"),
 		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, snap)).To(Succeed())

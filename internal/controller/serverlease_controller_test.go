@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	testLeaseIP       = "10.99.142.111"
+	testLeaseIP       = "192.0.2.111"
 	testLeasePassword = "0123456789abcdef0123456789abcdef"
 	testLeaseBuild    = "cs2-1000"
 )

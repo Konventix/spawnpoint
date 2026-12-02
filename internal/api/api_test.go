@@ -390,14 +390,14 @@ func TestCreateLease(t *testing.T) {
 		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		s.AllocatedAt = &now
 		s.ExpiresAt = &metav1.Time{Time: now.Add(time.Hour)}
-		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.111", Port: 27015, TVPort: 27020}
+		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.111", Port: 27015, TVPort: 27020}
 		s.Build = "cs2-1"
 	})
 	h.expect(h.do(http.MethodPost, "/v1/leases/"+name+"/renew", map[string]any{"ttlSeconds": 7000}), http.StatusOK, "")
 	resp = h.do(http.MethodPost, "/v1/leases", body, withKey(key))
 	h.expect(resp, http.StatusOK, "")
 	resp.decode(t, &lease)
-	if lease.Phase != "Ready" || lease.Endpoint == nil || lease.Endpoint.Host != "10.99.142.111" || lease.TtlSeconds != 7000 {
+	if lease.Phase != "Ready" || lease.Endpoint == nil || lease.Endpoint.Host != "192.0.2.111" || lease.TtlSeconds != 7000 {
 		t.Fatalf("replayed lease %+v", lease)
 	}
 
@@ -537,7 +537,7 @@ func TestLeaseLifecycleEndpoints(t *testing.T) {
 		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		s.AllocatedAt = &now
 		s.ExpiresAt = &metav1.Time{Time: now.Add(20 * time.Minute)}
-		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "10.99.142.112", Port: 27015, TVPort: 27020}
+		s.Endpoint = &spawnpointv1alpha1.LeaseEndpoint{Host: "192.0.2.112", Port: 27015, TVPort: 27020}
 		s.Build = "cs2-1"
 	})
 	// Ready but without credentialsRef yet.

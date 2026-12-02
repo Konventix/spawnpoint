@@ -27,7 +27,8 @@ info:
     neither the API nor its middleware logs request or response bodies of these endpoints. GSLTs
     and RCON passwords never appear in logs, status fields, events or annotations.
   contact:
-    name: SXLAN
+    name: Spawnpoint maintainers
+    url: https://github.com/Konventix/spawnpoint
 servers:
   - url: /
 tags:

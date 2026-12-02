@@ -325,7 +325,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request, reader client.R
 	_ = enc.Encode(out)
 }
 
-// funcs are the template helpers. Times are shown in Config.Location (Europe/Berlin by default),
+// funcs are the template helpers. Times are shown in Config.Location (UTC by default),
 // relative times are rendered here and kept current by static/app.js from data-ts.
 func (s *Server) funcs() template.FuncMap {
 	loc := s.Config.Location
