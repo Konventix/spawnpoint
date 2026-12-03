@@ -175,10 +175,11 @@ The release workflow ([`.github/workflows/release.yml`](.github/workflows/releas
 | Container image (one image, all roles) | `ghcr.io/konventix/spawnpoint` | `edge` and `sha-<short>` for every push to `main`; `X.Y.Z` (and `latest` for final releases) for every `vX.Y.Z` tag |
 | Helm chart (OCI) | `oci://ghcr.io/konventix/charts/spawnpoint` | `X.Y.Z` of the release tag, its default image is the same version |
 
-Honest state: nothing is published until the workflow has run. The older tags (`v0.1.0-rc.*`,
-`api-v0.2.*`) predate the AGPL relicensing and the Go module rename and have no GHCR image. The
-installation docs therefore apply to `main` (image `edge`) and to releases made from the next tag
-on. [docs/installation.md](docs/installation.md#1-get-the-image-and-the-chart) has the details.
+Every published version is on the [Releases](https://github.com/Konventix/spawnpoint/releases) page,
+with its image digest and chart reference. The tags up to `v0.1.0-rc.12` and `api-v0.2.*` predate
+the AGPL relicensing and the Go module rename and have no GHCR image or chart: the installation docs
+apply to `main` (image `edge`) and to the versions listed there.
+[docs/installation.md](docs/installation.md#1-get-the-image-and-the-chart) has the details.
 
 ## Documentation
 
@@ -203,9 +204,9 @@ on. [docs/installation.md](docs/installation.md#1-get-the-image-and-the-chart) h
 - **Two names are fixed and historical:** the game node label and taint `sxcs.de/workload=gameserver`
   and the API group `spawnpoint.sxcs.de`. They predate the public release and existing clusters
   depend on them. Storage classes, snapshot class, address pool and images are configurable.
-- **Releases are young.** The container image and the Helm chart are published to GHCR from the
-  first release made after the public move; until then `edge` (built from `main`) is the only
-  published image. See below.
+- **Releases are young.** The container image and the Helm chart are published to GHCR for every
+  release since the public move (`v0.1.0-rc.13` on); so far these are release candidates. `edge` is
+  built from `main`. See below.
 - **The design spec is in German.** The English docs cover what you need to run and integrate it.
 
 ## Contributing

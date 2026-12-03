@@ -198,6 +198,8 @@ The public image and chart are built by `.github/workflows/release.yml` (one ima
    packages the chart with `version` and `appVersion` `X.Y.Z`, the image digest pinned in the packaged
    `values.yaml`, and pushes it to `oci://ghcr.io/konventix/charts/spawnpoint:X.Y.Z`. Image first,
    chart second: a chart a GitOps controller can see always has its image.
+   Last it creates the GitHub Release for the tag, with the image digest, the chart reference and
+   generated notes; a candidate becomes a pre-release.
 3. Within its `pollingInterval` a HelmOp picks up the new chart if `X.Y.Z` matches its `version`
    range. A candidate (`-rc.N`) never matches a range like `0.x` (semver prereleases), so it only
    reaches a namespace whose HelmOp pins it exactly.
