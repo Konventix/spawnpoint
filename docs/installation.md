@@ -31,18 +31,18 @@ The release workflow publishes one container image and the Helm chart to GHCR:
 | Image | `ghcr.io/konventix/spawnpoint` | `edge` and `sha-<short>` (every push to `main`), `X.Y.Z` and, for final releases, `latest` (every `vX.Y.Z` tag) |
 | Chart | `oci://ghcr.io/konventix/charts/spawnpoint` | `X.Y.Z` (every `vX.Y.Z` tag) |
 
-**What exists today.** Nothing is published until the workflow has run, and the older tags
-(`v0.1.0-rc.*`, `api-v0.2.*`) predate the AGPL relicensing and the module rename: they have no GHCR
-image and are not what these docs describe. These instructions apply to `main` (image `edge`, chart
-from a checkout) and to the releases made from the next tag on. Until the first such release, install
-the chart from a checkout of `main` and use `image.tag: edge`:
+**What exists today.** The published versions are on the
+[Releases](https://github.com/Konventix/spawnpoint/releases) page. The tags up to `v0.1.0-rc.12` and
+`api-v0.2.*` predate the AGPL relicensing and the module rename: they have no GHCR image or chart
+and are not what these docs describe. To run `main` instead of a release, install the chart from a
+checkout and use `image.tag: edge`:
 
 ```sh
 git clone https://github.com/Konventix/spawnpoint && cd spawnpoint
 helm upgrade --install spawnpoint charts/spawnpoint -n spawnpoint --set image.tag=edge -f my-values.yaml
 ```
 
-From the first release on, use the published chart, whose default image is the same version:
+For a release, use the published chart, whose default image is the same version:
 
 ```sh
 helm upgrade --install spawnpoint oci://ghcr.io/konventix/charts/spawnpoint --version <X.Y.Z> \

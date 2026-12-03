@@ -3,7 +3,8 @@
 #   push to main      ghcr.io/konventix/spawnpoint:edge and :sha-<short>
 #   tag vX.Y.Z[-pre]  ghcr.io/konventix/spawnpoint:X.Y.Z[-pre] (and :latest for final releases), then the
 #                     chart oci://ghcr.io/konventix/charts/spawnpoint:X.Y.Z[-pre] whose image reference
-#                     is the digest of that image
+#                     is the digest of that image, then the GitHub Release (a pre-release for
+#                     vX.Y.Z-pre) that names both
 #   workflow_dispatch builds the selected ref; it pushes only from main or a v* tag
 #
 # One image serves every role (controller, api, ui, version watcher, pod helpers), see Dockerfile. It is
@@ -165,3 +166,45 @@ jobs:
           echo "$GHCR_TOKEN" | helm registry login "$CHART_REGISTRY" -u "$GHCR_USER" --password-stdin
           helm push "dist/spawnpoint-$VERSION.tgz" "$CHART_REPOSITORY"
           helm registry logout "$CHART_REGISTRY"
+
+  release:
+    # The GitHub Release of a tag, created last: a release anyone can see always has its image and
+    # its chart. Candidates (vX.Y.Z-rc.N) are marked as pre-releases and never become "latest".
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [image, chart]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+    steps:
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -eu
+          VERSION="${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::release $TAG exists already, left as it is"
+            exit 0
+          fi
+          {
+            echo "## Artefacts"
+            echo
+            echo "| Artefact | Reference |"
+            echo "|---|---|"
+            echo "| Container image | \`$IMAGE:$VERSION@$DIGEST\` |"
+            echo "| Helm chart (OCI) | \`$CHART_REPOSITORY/spawnpoint\` version \`$VERSION\` |"
+            echo
+            echo '```sh'
+            echo "helm upgrade --install spawnpoint $CHART_REPOSITORY/spawnpoint --version $VERSION \\"
+            echo "  -n spawnpoint -f my-values.yaml"
+            echo '```'
+            echo
+            echo "Requirements and values: [docs/installation.md](https://github.com/$GH_REPO/blob/$TAG/docs/installation.md)."
+          } > notes.md
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          # shellcheck disable=SC2086 # $prerelease is one flag or nothing
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md --generate-notes $prerelease
