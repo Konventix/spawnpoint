@@ -5,8 +5,7 @@ tokens (GSLTs), so we treat security reports with priority.
 
 ## Supported versions
 
-Spawnpoint is pre-1.0. Only the latest release (including release candidates) and `main` receive
-security fixes.
+Only the latest release and `main` receive security fixes.
 
 ## Reporting a vulnerability
 
