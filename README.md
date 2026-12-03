@@ -23,9 +23,9 @@ It was built for the [SXLAN](https://sxlan.de) LAN party as the server provider
 of [Konventix](https://github.com/Konventix/konventix), and has run the CS2 tournaments there since
 autumn 2026. Nothing in the API is specific to Konventix.
 
-> **Status:** pre-1.0 (`v0.1.0-rc.*`, CRDs `v1alpha1`, REST contract `api-v0.2.3`). It runs in
-> production at one site. Expect breaking changes before 1.0 and read [Limitations](#limitations)
-> before you plan on it.
+> **Status:** 1.0 (CRDs `v1alpha1`, REST contract `api-v0.2.3`). It runs in production at one site
+> and has carried a full LAN event. The CRD API version is still `v1alpha1`: a breaking change to it
+> comes with a new major version. Read [Limitations](#limitations) before you plan on it.
 
 ## What it does
 
@@ -205,7 +205,7 @@ apply to `main` (image `edge`) and to the versions listed there.
   and the API group `spawnpoint.sxcs.de`. They predate the public release and existing clusters
   depend on them. Storage classes, snapshot class, address pool and images are configurable.
 - **Releases are young.** The container image and the Helm chart are published to GHCR for every
-  release since the public move (`v0.1.0-rc.13` on); so far these are release candidates. `edge` is
+  release since the public move (`v0.1.0-rc.13` on); `v1.0.0` is the first final release. `edge` is
   built from `main`. See below.
 - **The design spec is in German.** The English docs cover what you need to run and integrate it.
 
